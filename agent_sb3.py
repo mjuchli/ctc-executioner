@@ -153,7 +153,11 @@ def save_sb3_model(model, name):
 def load_sb3_model(name, env):
     """Load Stable-Baselines3 model."""
     model_path = f"models/{name}"
-    model = DQN.load(model_path, env=env)
+    # Pass the policy class explicitly: the pickled class in older saves may not
+    # deserialize across Python/SB3 versions.
+    model = DQN.load(
+        model_path, env=env, custom_objects={"policy_class": CustomDQNPolicy}
+    )
     print(f'Loaded model from "{model_path}.zip"')
     return model
 

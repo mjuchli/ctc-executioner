@@ -148,7 +148,7 @@ class EnhancedPlotCallback:
         else:
             action = int(actions) if actions is not None else 0
 
-        step_data = self._collect_step_data(action=action, reward=float(rewards))
+        step_data = self._collect_step_data(action=action, reward=float(np.asarray(rewards).ravel()[0]))
         
         self.current_step = {
             "action": action,
