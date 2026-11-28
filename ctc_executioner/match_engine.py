@@ -257,7 +257,7 @@ class MatchEngine(object):
             if i not in self._state_cache:
                 self._state_cache[i] = self.orderbook.getState(i)
             orderbookState = self._state_cache[i]
-            logging.debug("Evaluate state " + str(i) + ":\n" + str(orderbookState))
+            logging.debug("Evaluate state %d:\n%s", i, orderbookState)
 
             # Stop matching process after defined seconds are consumed
             if seconds is not None:
@@ -307,7 +307,7 @@ class MatchEngine(object):
             if i not in self._state_cache:
                 self._state_cache[i] = self.orderbook.getState(i)
             orderbookState = self._state_cache[i]
-            logging.debug("Evaluate state " + str(i) + ":\n" + str(orderbookState))
+            logging.debug("Evaluate state %d:\n%s", i, orderbookState)
             counterTrades = self.matchMarketOrder(order, orderbookState)
             if not counterTrades:
                 raise Exception("Remaining market order matching failed.")

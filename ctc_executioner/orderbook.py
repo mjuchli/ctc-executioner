@@ -5,11 +5,11 @@ from ctc_executioner.order_side import OrderSide
 import numpy as np
 import random
 from sklearn.preprocessing import MinMaxScaler
-from collections import OrderedDict
 import pandas as pd
 from diskcache import Cache
 from datetime import datetime
-import time
+from itertools import islice
+import os
 
 
 class OrderbookEntry(object):
@@ -99,7 +99,7 @@ class OrderbookState(object):
         return self.timestamp
 
     def getUnixTimestamp(self):
-        return time.mktime(self.getTimestamp().timetuple())
+        return self.getTimestamp().timestamp()
 
     def getBidAskMid(self):
         firstBuy = self.getBuyers()[0]
@@ -151,13 +151,41 @@ class OrderbookState(object):
 
 class Orderbook(object):
 
+    # Bump when the way books are built from events changes, so that stale
+    # cached books are not reused.
+    CACHE_VERSION = 2
+
+    # Trade timestamps in the event files lag the book events by one hour.
+    TRADE_TS_OFFSET = 3600
+
     def __init__(self, extraFeatures=False):
         self.cache = Cache("/tmp/ctc-executioner")
         self.dictBook = None
-        self.trades = {}
+        self.trades = []
         self.states = []
         self.extraFeatures = extraFeatures
         self.tmp = {}
+
+    @property
+    def dictBook(self):
+        return self._dictBook
+
+    @dictBook.setter
+    def dictBook(self, d):
+        # Derived lookups are rebuilt lazily. Assign a new dict rather than
+        # mutating dictBook in place, otherwise they go stale.
+        self._dictBook = d
+        self._dictStates = None
+        self._topLevels = {}
+
+    @property
+    def trades(self):
+        return self._trades
+
+    @trades.setter
+    def trades(self, trades):
+        self._trades = trades
+        self._tradeTs = None
 
     def __str__(self):
         s = ""
@@ -190,7 +218,9 @@ class Orderbook(object):
     def getDictState(self, index):
         if len(self.dictBook) <= index:
             raise Exception("Index out of orderbook state.")
-        return self.dictBook[list(self.dictBook.keys())[index]]
+        if self._dictStates is None:
+            self._dictStates = list(self.dictBook.values())
+        return self._dictStates[index]
 
     def summary(self):
         """Prints a summary of the characteristics of the order book"""
@@ -474,72 +504,76 @@ class Orderbook(object):
     def generateDictFromEvents(events_pd):
         """Generates dictionary based order book.
 
+        Book events carry the new total size at a price level, a size of 0
+        removes the level. Trades are skipped. One snapshot is taken per
+        timestamp, after the last event at that timestamp.
+
         dict :: {timestamp: state}
         state :: {'bids': {price: size}, 'asks': {price, size}}
         """
-        import copy
-
-        most_recent_orderbook = {"bids": {}, "asks": {}}
+        bids = {}
+        asks = {}
         orderbook = {}
-        for e in events_pd.itertuples():
-            if e.is_trade:
+        pending_ts = None
+        events = zip(
+            events_pd["ts"].tolist(),
+            events_pd["size"].tolist(),
+            events_pd["price"].tolist(),
+            events_pd["is_bid"].tolist(),
+            events_pd["is_trade"].tolist(),
+        )
+        for ts, size, price, is_bid, is_trade in events:
+            if is_trade:
                 continue
 
-            if e.size == 0.0:
-                try:
-                    del most_recent_orderbook["bids" if e.is_bid else "asks"][e.price]
-                    # print('Cancel ' + str(e.price))
-                except:
-                    # print('Cancel ' + str(e.price) + ' not in recent book')
-                    continue
-            else:
-                current_size = most_recent_orderbook[
-                    "bids" if e.is_bid else "asks"
-                ].get(e.price, 0.0)
-                most_recent_orderbook["bids" if e.is_bid else "asks"][e.price] = (
-                    current_size + e.size
-                )
+            side = bids if is_bid else asks
+            if size == 0.0 and price not in side:
+                # Removal of a level that is not in the book: no change.
+                continue
 
-            orderbook[e.ts] = copy.deepcopy(most_recent_orderbook)
+            # Only book changes take snapshots, and the book does not change
+            # between the last change at a timestamp and the next change, so
+            # snapshotting the previous timestamp before applying a change at
+            # a new one is equivalent to snapshotting after every event.
+            if pending_ts is not None and ts != pending_ts:
+                orderbook[pending_ts] = {"bids": dict(bids), "asks": dict(asks)}
+            pending_ts = ts
+
+            if size == 0.0:
+                del side[price]
+            else:
+                side[price] = size
+
+        if pending_ts is not None:
+            orderbook[pending_ts] = {"bids": dict(bids), "asks": dict(asks)}
         return orderbook
 
     def loadFromDict(self, d):
-        import collections
-        from datetime import datetime
+        """Appends a state for every entry of the dict book and sets the dict
+        book to the entries used.
 
-        # skip states until at least 1 bid and 1 ask is available
+        Entries without bids or without asks are dropped from both, so state i
+        and dict book entry i always describe the same point in time.
+        """
+        kept = {}
         skip = 0
-        while True:
-            head_key = next(iter(d))
-            head = d[head_key]
-            if len(head["bids"]) > 0 and len(head["asks"]) > 0:
-                break
-            del d[head_key]
-            skip = skip + 1
+        for ts, state in d.items():
+            if not state["bids"] or not state["asks"]:
+                skip = skip + 1
+                continue
+            bids = sorted(state["bids"].items(), reverse=True)
+            asks = sorted(state["asks"].items())
+            s = OrderbookState(
+                tradePrice=asks[0][0],  # best ask, as for artificial books
+                timestamp=datetime.fromtimestamp(ts),
+            )
+            s.addBuyers([OrderbookEntry(price=float(p), qty=float(q)) for p, q in bids])
+            s.addSellers([OrderbookEntry(price=float(p), qty=float(q)) for p, q in asks])
+            s.setVolume(0.0)
+            self.addState(s)
+            kept[ts] = state
         print("Skipped dict entries: " + str(skip))
-
-        for ts in iter(d.keys()):
-            state = d[ts]
-            bids = collections.OrderedDict(sorted(state["bids"].items(), reverse=True))
-            asks = collections.OrderedDict(sorted(state["asks"].items()))
-            buyers = [
-                OrderbookEntry(price=float(x[0]), qty=float(x[1])) for x in bids.items()
-            ]
-            sellers = [
-                OrderbookEntry(price=float(x[0]), qty=float(x[1])) for x in asks.items()
-            ]
-            if len(sellers) > 0:
-                s = OrderbookState(
-                    tradePrice=max(state["asks"].keys()),
-                    timestamp=datetime.fromtimestamp(ts),
-                )
-                s.addBuyers(buyers)
-                s.addSellers(sellers)
-                s.setVolume(0.0)
-                self.addState(s)
-
-        # for s in self.getStates():
-        #    assert(s.getBestBid() <= s.getBestAsk())
+        self.dictBook = kept
 
     def loadFromEventsFrame(self, events_pd):
         self.dictBook = Orderbook.generateDictFromEvents(events_pd)
@@ -548,24 +582,25 @@ class Orderbook(object):
 
     @staticmethod
     def generateTradesFromEvents(events_pd):
-        """Generates dictionary based on historical trades.
+        """Generates the list of historical trades, sorted by timestamp.
+        Trades sharing a timestamp keep their event order.
 
-        dict :: {timestamp: trade}
-        state :: {'price': float, 'size': float, side: OrderSide}
+        list :: [trade]
+        trade :: {'ts': float, 'price': float, 'size': float, 'side': int}
+        side :: 0 (OrderSide.BUY) or 1 (OrderSide.SELL)
         """
-        import copy
-
-        trades = {}
-        for e in events_pd.itertuples():
-            if e.is_trade:
-                if e.is_bid:
-                    # side = OrderSide.BUY
-                    side = 0
-                else:
-                    # side = OrderSide.SELL
-                    side = 1
-                trades[e.ts] = {"price": e.price, "size": e.size, "side": side}
-        return trades
+        t = events_pd[events_pd["is_trade"].astype(bool)]
+        order = np.argsort(t["ts"].to_numpy(), kind="stable")
+        trades = zip(
+            t["ts"].to_numpy()[order].tolist(),
+            t["price"].to_numpy()[order].tolist(),
+            t["size"].to_numpy()[order].tolist(),
+            t["is_bid"].to_numpy()[order].tolist(),
+        )
+        return [
+            {"ts": ts, "price": price, "size": size, "side": 0 if is_bid else 1}
+            for ts, price, size, is_bid in trades
+        ]
 
     def loadFromEvents(
         self,
@@ -574,25 +609,30 @@ class Orderbook(object):
         clean=50,
     ):
         print("Attempt to load from cache.")
-        o = self.cache.get(file + ".class")
+        stat = os.stat(file)
+        key = "%s.v%d.%d.%d.%d" % (
+            file, Orderbook.CACHE_VERSION, stat.st_mtime_ns, stat.st_size, clean
+        )
+        o = self.cache.get(key)
         if o is not None:
             print("Order book in cache. Load...")
-            self.states = o.states
-            self.dictBook = o.dictBook
-            self.trades = o.trades
+            self.states = o["states"]
+            self.dictBook = o["dictBook"]
+            self.trades = o["trades"]
         else:
             print("Order book not in cache. Read from file...")
-            import pandas as pd
-
             events = pd.read_table(file, sep="\t", names=cols, index_col="seq")
-            self.loadFromEventsFrame(events.sort_index())
+            # Many events share a seq, a stable sort keeps their file order.
+            self.loadFromEventsFrame(events.sort_index(kind="stable"))
             # We remove the first few states as they are lacking bids and asks
-            for i in range(clean):
-                self.states.pop(0)
-                del self.dictBook[list(self.dictBook.keys())[0]]
+            self.states = self.states[clean:]
+            self.dictBook = dict(islice(self.dictBook.items(), clean, None))
             # Store in cache
             print("Cache order book")
-            self.cache.add(file + ".class", self)
+            self.cache.set(
+                key,
+                {"states": self.states, "dictBook": self.dictBook, "trades": self.trades},
+            )
 
     def plot(self, show_bidask=False, max_level=-1, show=True):
         import matplotlib.pyplot as plt
@@ -624,6 +664,46 @@ class Orderbook(object):
             state.setMarketVar("volumeRelativeTotal", volumesRelative[i])
             i = i + 1
 
+    @staticmethod
+    def _topLevelsOf(bids, asks, levels):
+        """The best `levels` bids (price descending) and asks (price
+        ascending) as (n, 2) arrays of [price, size]."""
+
+        def toArray(d, descending):
+            prices = np.fromiter(d.keys(), dtype=np.float64, count=len(d))
+            sizes = np.fromiter(d.values(), dtype=np.float64, count=len(d))
+            order = np.argsort(prices, kind="stable")
+            if descending:
+                order = order[::-1]
+            order = order[:levels]
+            return np.column_stack((prices[order], sizes[order]))
+
+        return toArray(bids, descending=True), toArray(asks, descending=False)
+
+    @staticmethod
+    def _bidAskFeature(bids, asks, qty, normalize, levels):
+        """Shape (2, levels, 2) feature from the arrays of _topLevelsOf."""
+        if normalize is True:
+            assert qty is not None
+            if asks.shape[0] == 0:
+                raise ValueError("Cannot normalize by best ask without asks.")
+            bestAsk = asks[0, 0]
+            bids = np.column_stack((bids[:, 0] / bestAsk, bids[:, 1] / qty))
+            asks = np.column_stack((asks[:, 0] / bestAsk, asks[:, 1] / qty))
+
+        # Missing levels are zero filled.
+        feature = np.zeros((2, levels, 2), dtype=np.float64)
+        feature[0, : bids.shape[0]] = bids
+        feature[1, : asks.shape[0]] = asks
+        return feature
+
+    @staticmethod
+    def _featureColumns(price, size):
+        assert price is True or size is True
+        if price is True and size is True:
+            return [0, 1]
+        return [0] if price is True else [1]
+
     def getBidAskFeature(
         self, bids, asks, qty=None, price=True, size=True, normalize=False, levels=20
     ):
@@ -644,42 +724,24 @@ class Orderbook(object):
             ]
         ]
 
+        With only one of price or size the last axis is dropped: (2, levels).
         """
-        assert price is True or size is True
+        columns = Orderbook._featureColumns(price, size)
+        bids, asks = Orderbook._topLevelsOf(bids, asks, levels)
+        feature = Orderbook._bidAskFeature(bids, asks, qty, normalize, levels)
+        if len(columns) == 2:
+            return feature
+        return feature[:, :, columns[0]]
 
-        def toArray(d):
-            s = pd.Series(d, name="size")
-            s.index.name = "price"
-            s = s.reset_index()
-            return np.array(s)
-
-        def force_levels(a, n=levels):
-            """Shrinks or expands array to n number of records."""
-            gap = n - a.shape[0]
-            if gap > 0:
-                gapfill = np.zeros((gap, 2))
-                a = np.vstack((a, gapfill))
-                return a
-            elif gap <= 0:
-                return a[:n]
-
-        bids = OrderedDict(sorted(bids.items(), reverse=True))
-        asks = OrderedDict(sorted(asks.items()))
-        bids = toArray(bids)
-        asks = toArray(asks)
-        if normalize is True:
-            assert qty is not None
-            bestAsk = np.min(asks[:, 0])
-            bids = np.column_stack((bids[:, 0] / bestAsk, bids[:, 1] / qty))
-            asks = np.column_stack((asks[:, 0] / bestAsk, asks[:, 1] / qty))
-
-        bidsAsks = np.array([force_levels(bids), force_levels(asks)])
-        if price is True and size is True:
-            return bidsAsks
-        if price is True:
-            return bidsAsks[:, :, 0]
-        if size is True:
-            return bidsAsks[:, :, 1]
+    def _topLevelsAt(self, index, levels):
+        """_topLevelsOf for the state at index, cached as states don't change."""
+        key = (index, levels)
+        top = self._topLevels.get(key)
+        if top is None:
+            state = self.getDictState(index)
+            top = Orderbook._topLevelsOf(state["bids"], state["asks"], levels)
+            self._topLevels[key] = top
+        return top
 
     def getBidAskFeatures(
         self,
@@ -693,54 +755,39 @@ class Orderbook(object):
     ):
         """Creates feature to represent bids and asks with a lookback of previous states.
 
+        Covers the states state_index - lookback + 1 up to state_index, oldest
+        first, two rows (bids, asks) per state.
+
         Shape: (2*lookback, levels, count(features))
         """
         assert state_index >= lookback
+        columns = Orderbook._featureColumns(price, size)
 
-        # Pre-allocate array for better performance
-        feature_count = 2 if (price and size) else 1
-        features_shape = (2 * lookback, levels, feature_count)
-        features = np.zeros(features_shape, dtype=np.float64)
-
-        # Collect all states first to avoid repeated dict lookups
-        current_idx = state_index
+        features = np.zeros((2 * lookback, levels, len(columns)), dtype=np.float64)
         for i in range(lookback):
-            state = self.getDictState(current_idx)
-            asks = state["asks"]
-            bids = state["bids"]
-            features_next = self.getBidAskFeature(
-                bids=bids,
-                asks=asks,
-                qty=qty,
-                price=price,
-                size=size,
-                normalize=normalize,
-                levels=levels,
-            )
-            # Fill pre-allocated array (reverse order to match original behavior)
-            features[2 * (lookback - 1 - i) : 2 * (lookback - i)] = features_next
-            current_idx = current_idx - 1
+            bids, asks = self._topLevelsAt(state_index - i, levels)
+            feature = Orderbook._bidAskFeature(bids, asks, qty, normalize, levels)
+            features[2 * (lookback - 1 - i) : 2 * (lookback - i)] = feature[:, :, columns]
 
         return features
 
     def get_hist_trades(self, ts, lookback=20):
-        ts -= 3600
-        acc_trades = {}
-        for ts_tmp, trade_tmp in sorted(list(self.trades.items()), reverse=True):
-            if ts_tmp <= ts:
-                acc_trades[ts_tmp] = trade_tmp
-                if len(acc_trades) == lookback:
-                    break
-        return acc_trades
+        """The last `lookback` trades at or before ts, most recent first."""
+        if self._tradeTs is None:
+            self._tradeTs = np.array([t["ts"] for t in self.trades], dtype=np.float64)
+        end = int(
+            np.searchsorted(self._tradeTs, ts - Orderbook.TRADE_TS_OFFSET, side="right")
+        )
+        return self.trades[max(0, end - lookback) : end][::-1]
 
     def getHistTradesFeature(
         self, ts, lookback=20, normalize=True, norm_price=None, norm_size=None
     ):
+        """Shape: (count(trades), 3) of [price, size, side], most recent first."""
         trades = self.get_hist_trades(ts, lookback=lookback)
-        trades = list(
-            map(lambda v: [v["price"], v["size"], v["side"]], trades.values())
-        )
-        arr = np.array(trades)
+        arr = np.array(
+            [[t["price"], t["size"], t["side"]] for t in trades], dtype=np.float64
+        ).reshape(-1, 3)
         if normalize:
             arr = np.column_stack(
                 (arr[:, 0] / norm_price, arr[:, 1] / norm_size, arr[:, 2])
