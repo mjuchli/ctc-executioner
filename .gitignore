@@ -105,3 +105,6 @@ ENV/
 node_modules
 models
 monitor
+
+# macOS
+.DS_Store
