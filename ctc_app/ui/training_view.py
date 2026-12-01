@@ -69,7 +69,7 @@ class TrainingView(QWidget):
 
         self.levels_plot = style_plot(
             pg.PlotWidget(), "Limit levels chosen (last 200 episodes)", "% of decisions",
-            "level (+ = more aggressive, $0.10 each)",
+            "level:  ← passive (better price, may not fill)  ·  aggressive (fills sooner) →",
         )
         self.levels_bars = pg.BarGraphItem(x=[], height=[], width=0.8, brush=color)
         self.levels_plot.addItem(self.levels_bars)

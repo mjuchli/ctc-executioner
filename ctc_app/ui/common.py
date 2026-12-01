@@ -95,9 +95,20 @@ def style_plot(plot, title=None, left=None, bottom=None, legend=True):
 
 
 def short_name(name):
-    """Strategy name for tight spaces such as axis ticks."""
-    return (name.replace(", then market", "").replace("Limit at ", "").replace("Market order now", "Market now")
-            .replace("Random levels", "Random").replace("Agent (DQN)", "Agent"))
+    """Strategy name for tight spaces such as axis ticks, e.g. "10 bps
+    passive", "at bid", "Market now"."""
+    import re
+
+    fixed = {"Market order now": "Market now", "Random levels": "Random", "Agent (DQN)": "Agent"}
+    if name in fixed:
+        return fixed[name]
+    m = re.match(r"(?:Buy|Sell) (\S+(?: bps)?) (?:above|below) \w+, then market \((passive|aggressive)\)", name)
+    if m:
+        return "%s %s" % (m.group(1), "passive" if m.group(2) == "passive" else "aggr.")
+    m = re.match(r"(?:Buy|Sell) at the (\w+), then market", name)
+    if m:
+        return "at " + m.group(1)
+    return name.replace(", then market", "").replace("Limit at ", "")
 
 
 def zero_line(plot):

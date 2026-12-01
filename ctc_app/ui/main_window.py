@@ -44,6 +44,8 @@ class MainWindow(QMainWindow):
         self.data = DataPanel()
         self.settings = SettingsPanel()
         self.settings.data_provider = self.data.apply_to
+        self.model_choice = self.settings._editors[("train", "init_model")][0]
+        self.model_choice.config_provider = lambda: self.current_config()[0]
         self.training = TrainingView()
         self.evaluation = EvaluationView()
         self.replay = ReplayView()
@@ -150,6 +152,10 @@ class MainWindow(QMainWindow):
             bar.addAction(a)
         bar.addSeparator()
         bar.addAction(self.act_stop)
+        bar.addSeparator()
+        self.model_label = QLabel()
+        self.model_label.setToolTip("What the next training does. Change it in Settings → Training → Model.")
+        bar.addWidget(self.model_label)
 
     def _update_controls(self):
         active, queued = self.jobs.active(), self.jobs.queued()
@@ -169,6 +175,12 @@ class MainWindow(QMainWindow):
     def _validate(self):
         cfg, errors = self.current_config()
         self.settings.show_problems(errors + cfg.validate(), cfg.warnings())
+        self.model_choice.refresh_status()
+        if cfg.train.init_model:
+            name = os.path.basename(os.path.dirname(cfg.train.init_model)) or cfg.train.init_model
+            self.model_label.setText("  Model: continues <b>%s</b>" % name)
+        else:
+            self.model_label.setText("  Model: <b>new</b>")
 
     def _restore_config(self):
         raw = app_settings().value("last_config")
@@ -182,6 +194,8 @@ class MainWindow(QMainWindow):
             cfg = RunConfig()
             cfg.data.train_files = [DEFAULT_TRAIN] if os.path.exists(DEFAULT_TRAIN) else []
             cfg.data.test_files = [DEFAULT_TEST] if os.path.exists(DEFAULT_TEST) else []
+        for change in cfg.upgrade_defaults():
+            QTimer.singleShot(0, lambda c=change: self.log("Updated setting from an old default: " + c))
         self.settings.set_config(cfg)
         self.data.set_config(cfg.data)
 
@@ -205,10 +219,39 @@ class MainWindow(QMainWindow):
         if problems:
             QMessageBox.warning(self, "Cannot start", "\n".join(problems))
             return
+        model = model_path or (cfg.train.init_model if kind != EVALUATE else "")
+        if model and not self._model_fits(model, cfg, continuing=kind != EVALUATE):
+            return
         self._save_config()
         entry = self.jobs.submit(kind, copy.deepcopy(cfg), model_path)
         self.log("Queued job #%d: %s (%s)" % (entry.id, KIND_NAMES[kind], cfg.name))
         self._tick()
+
+    def _model_fits(self, path, cfg, continuing):
+        """Checks a model against the settings; asks on warnings."""
+        from ctc_app.core.compat import check_model
+
+        errors, warnings = check_model(path, cfg)
+        what = "continue training from" if continuing else "evaluate"
+        if errors:
+            advice = (
+                "\n\nTo train a new model, choose \"New model\" in Settings → Training → Model. To keep using "
+                "this model, load its run's settings (Runs tab → select the run → Use settings)."
+                if continuing else ""
+            )
+            QMessageBox.warning(
+                self, "Model does not fit the settings",
+                "Cannot %s this model:\n%s\n\n%s%s" % (what, path, "\n".join("• " + e for e in errors), advice),
+            )
+            return False
+        if warnings:
+            answer = QMessageBox.question(
+                self, "Model was trained differently",
+                "This model was trained under different assumptions, so its actions may mean something "
+                "else now:\n\n%s\n\n%s it anyway?" % ("\n".join("• " + w for w in warnings), what.capitalize()),
+            )
+            return answer == QMessageBox.StandardButton.Yes
+        return True
 
     def stop(self):
         if self.shown is not None:
@@ -216,9 +259,16 @@ class MainWindow(QMainWindow):
             self.log("Stopping job #%d after the current episode…" % self.shown.id)
             self._update_controls()
 
+    def _source_name(self):
+        """Name of the run whose results the views show (for the replay)."""
+        if self.shown is not None:
+            return self.shown.name
+        return getattr(self, "_opened_run", "")
+
     def show_job(self, entry):
         """Shows a job's progress and results in the Training and Evaluation views."""
         self.shown = entry
+        self.replay.clear()
         running = entry.status in jobs.ACTIVE
         self.training.load(entry.train_records, entry.train_target, t_start=entry.started if running else None)
         if entry.eval_result is not None:
@@ -260,6 +310,7 @@ class MainWindow(QMainWindow):
                 self.evaluation.set_progress(event["done"], event["total"])
         elif kind == "eval_done":
             if shown:
+                self.replay.clear()
                 self.evaluation.load(event["result"], entry.config)
                 self.tabs.setCurrentWidget(self.evaluation)
         elif kind == "error":
@@ -292,6 +343,8 @@ class MainWindow(QMainWindow):
 
     def open_run(self, run):
         self.shown = None
+        self._opened_run = run.name
+        self.replay.clear()
         self._update_controls()
         self.setWindowTitle("CTC Executioner — run %s" % run.name)
         cfg = run.config()
@@ -321,7 +374,10 @@ class MainWindow(QMainWindow):
             return
         cfg = run.config()  # the model only works with its own environment settings
         cfg.name = "eval-" + run.name
-        cfg.data.test_files = current.data.test_files
+        # Test data and evaluation settings from the panels; the training data
+        # of the run stays (for the record).
+        for name in ("source", "folder", "test_files", "venue", "symbol", "test_start", "test_end", "interval_ms", "depth"):
+            setattr(cfg.data, name, getattr(current.data, name))
         cfg.eval = current.eval
         self.start(EVALUATE, cfg=cfg, model_path=run.model_path)
 
@@ -336,15 +392,17 @@ class MainWindow(QMainWindow):
             self.replay.show_episode(
                 {name: recs[0] for name, recs in result["records"].items()},
                 note="Showing evaluation episode 1. Double-click a row in the Evaluation tab's Episodes table to pick another.",
+                source=self._source_name(),
             )
         elif self.training.records:
             self.replay.show_episode(
                 {AGENT: self.training.records[-1]},
                 note="Showing the latest training episode. Click a dot in the Training tab's chart to pick another.",
+                source=self._source_name(),
             )
 
     def _replay(self, records):
-        self.replay.show_episode(records)
+        self.replay.show_episode(records, source=self._source_name())
         self.tabs.setCurrentWidget(self.replay)
 
     def log(self, message):

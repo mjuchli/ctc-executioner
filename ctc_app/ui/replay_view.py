@@ -18,22 +18,25 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from ctc_app.core.datasets import load_book
+from ctc_app.core.datasets import display_name, load_book
 from ctc_app.ui.common import fmt, muted_color, note, strategy_color, style_plot
 
 STEP_COLUMNS = ["Step", "Time left (s)", "Inventory", "Level", "Order", "Limit price", "vs ask/bid at step", "Filled", "Avg fill", "Reward"]
 
 
 class ReplayView(QWidget):
+    EMPTY = (
+        "<b>No episode selected.</b> Pick one to replay: double-click a row in the <b>Episodes</b> table of "
+        "the Evaluation tab, or click a dot in the <b>Execution quality</b> chart of the Training tab. "
+        "(Run a training or open a run under Runs first.)"
+    )
+
     def __init__(self, parent=None):
         super().__init__(parent)
         self.records = {}  # strategy -> record of the same episode
+        self.source = ""  # run (or job) the episode belongs to
 
-        self.header = QLabel(
-            "<b>No episode selected.</b> Pick one to replay: double-click a row in the <b>Episodes</b> table of "
-            "the Evaluation tab, or click a dot in the <b>Execution quality</b> chart of the Training tab. "
-            "(Run a training or open a run under Runs first.)"
-        )
+        self.header = QLabel(self.EMPTY)
         self.header.setWordWrap(True)
         self.header.setTextFormat(Qt.TextFormat.RichText)
         self.strategy = QComboBox()
@@ -74,15 +77,31 @@ class ReplayView(QWidget):
         layout.addWidget(note(
             "Lines: best bid, best ask and mid of the historical book. Horizontal segments: the limit price of "
             "each decision step while the order rests. Dots: fills (size ∝ quantity); triangles: the final market "
-            "order. A sell fills when the bids reach its limit price, a buy when the asks do. Levels: + = more "
-            "aggressive (sell at best ask − L × $0.10, buy at best bid + L × $0.10)."
+            "order. A sell fills when the bids reach its limit price, a buy when the asks do. Levels: negative = "
+            "passive (sell above the ask, buy below the bid), positive = aggressive (sell below the ask, buy above "
+            "the bid); a level is 1 bps or $0.10, see Settings."
         ))
 
-    def show_episode(self, records, note=None):
+    def clear(self):
+        """Forgets the shown episode (e.g. when the app shows another run)."""
+        self.records = {}
+        self._note = None
+        self.strategy.blockSignals(True)
+        self.strategy.clear()
+        self.strategy.blockSignals(False)
+        self.price.clear()
+        self.inventory.clear()
+        self.steps.setRowCount(0)
+        self.header.setText(self.EMPTY)
+
+    def show_episode(self, records, note=None, source=None):
         """records: {strategy: record}, all for the same episode. note: why
-        this episode is shown, if not picked by the user."""
+        this episode is shown, if not picked by the user. source: the run it
+        belongs to."""
         self.records = records
         self._note = note
+        if source is not None:
+            self.source = source
         current = self.strategy.currentText()
         self.strategy.blockSignals(True)
         self.strategy.clear()
@@ -108,11 +127,13 @@ class ReplayView(QWidget):
         self._book = book
 
         prefix = "<i>%s</i><br>" % self._note if getattr(self, "_note", None) else ""
+        if self.source:
+            prefix = "Run <b>%s</b> · " % self.source + prefix
         self.header.setText(
             prefix + "<b>%s</b> · %s · start index %d · %s %s BTC · mid at start %s · bid %s / ask %s<br>"
             "<b>%s</b>: %s %s BTC at avg %s → quality <b>%s $/BTC</b> (%s bps), env return %s"
             % (
-                rec["file"].split("/")[-1], rec["start_time"], rec["start_index"], rec["side"].lower(),
+                display_name(rec["file"]), rec["start_time"], rec["start_index"], rec["side"].lower(),
                 fmt(rec["inventory"], 4), fmt(rec["mid"]), fmt(rec["best_bid"]), fmt(rec["best_ask"]),
                 name, "sold" if rec["side"] == "SELL" else "bought", fmt(rec["qty_executed"], 4), fmt(rec["avg_price"]), fmt(rec["quality"], 2, True),
                 fmt(rec["quality_bps"], 2, True), fmt(rec["env_return"], 3, True),
@@ -190,7 +211,9 @@ class ReplayView(QWidget):
                 state = self._book.getState(s["index_start"])
                 ask = state.getBestAsk() if rec["side"] == "SELL" else state.getBestBid()
             values = [
-                str(row + 1), fmt(s["t"], 0), fmt(s["i"], 4), "–" if s["level"] is None else "%+d" % s["level"],
+                str(row + 1), fmt(s["t"], 0), fmt(s["i"], 4),
+                "–" if s["level"] is None else "0" if s["level"] == 0
+                else "%+d %s" % (s["level"], "aggr." if s["level"] > 0 else "passive"),
                 s["order_type"], fmt(s["price"]), "–" if ask is None else fmt(s["price"] - ask, 2, True),
                 fmt(filled, 4), fmt(avg), fmt(s.get("reward"), 3, True),
             ]

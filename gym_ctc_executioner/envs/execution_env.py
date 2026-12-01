@@ -10,7 +10,7 @@ from ctc_executioner.order import Order
 from ctc_executioner.order_type import OrderType
 from ctc_executioner.order_side import OrderSide
 from ctc_executioner.feature_type import FeatureType
-from ctc_executioner.match_engine import FILL_ORIGINAL
+from ctc_executioner.match_engine import FILL_ORIGINAL, IMPACT_STEP
 
 # Where limit prices and the reference price are anchored.
 # ANCHOR_ASK: the best ask for both sides (original behaviour). A buy at
@@ -20,6 +20,13 @@ from ctc_executioner.match_engine import FILL_ORIGINAL
 ANCHOR_ASK = "ask"
 ANCHOR_OWN_SIDE = "own_side"
 LEVEL_SIZE = 0.1  # $ per level, as in OrderbookState.getPriceAtLevel
+
+# Unit of a price level (with ANCHOR_OWN_SIDE).
+# UNIT_USD: $0.10 per level (original, calibrated for BTC at ~$10k in 2018).
+# UNIT_BPS: one basis point (0.01 %) of the anchor price per level, so a
+#   level means the same at any price.
+UNIT_USD = "usd"
+UNIT_BPS = "bps"
 
 # How steps are rewarded.
 # REWARD_ORIGINAL: per step (avg fill price − reference) × filled share, and at
@@ -68,7 +75,9 @@ class ExecutionEnv(gym.Env):
                    callbacks = [],
                    fillModel=FILL_ORIGINAL,
                    priceAnchor=ANCHOR_ASK,
-                   rewardMode=REWARD_ORIGINAL
+                   rewardMode=REWARD_ORIGINAL,
+                   levelUnit=UNIT_USD,
+                   marketImpact=IMPACT_STEP
                    ):
         self.orderbook = orderbook
         self.side = side
@@ -87,6 +96,8 @@ class ExecutionEnv(gym.Env):
         self.fillModel = fillModel
         self.priceAnchor = priceAnchor
         self.rewardMode = rewardMode
+        self.levelUnit = levelUnit
+        self.marketImpact = marketImpact
         self.episodeActions = []
 
     def setOrderbook(self, orderbook):
@@ -160,9 +171,11 @@ class ExecutionEnv(gym.Env):
     def _limitPrice(self, orderbookState, a):
         """Limit price for level a. Positive levels are more aggressive."""
         if self.priceAnchor == ANCHOR_OWN_SIDE:
+            anchor = self._anchorPrice(orderbookState)
+            step = anchor * 1e-4 if self.levelUnit == UNIT_BPS else LEVEL_SIZE
             if self.side == OrderSide.BUY:
-                return orderbookState.getBestBid() + a * LEVEL_SIZE
-            return orderbookState.getBestAsk() - a * LEVEL_SIZE
+                return anchor + a * step
+            return anchor - a * step
         return orderbookState.getPriceAtLevel(self.side, a)
 
     def _create_execution(self, a):
@@ -184,6 +197,7 @@ class ExecutionEnv(gym.Env):
         )
         execution = Action(a=a, runtime=runtime)
         execution.fillModel = self.fillModel
+        execution.impact = self.marketImpact
         execution.setState(self.actionState)
         execution.setOrder(order)
         execution.setOrderbookState(orderbookState)

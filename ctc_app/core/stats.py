@@ -24,7 +24,8 @@ from scipy import stats as scipy_stats
 
 def independent_windows(records):
     """Effective number of independent episodes: per file, the time span the
-    episodes start in divided by the horizon, plus one."""
+    episodes start in divided by the horizon, plus one; at most the number of
+    episodes."""
     spans = {}
     for r in records:
         lo, hi = spans.get(r["file"], (math.inf, -math.inf))
@@ -32,7 +33,9 @@ def independent_windows(records):
     if not records:
         return 0.0
     horizon = records[0]["horizon"]
-    return sum((hi - lo) / horizon + 1 for lo, hi in spans.values())
+    # Never more independent observations than episodes (sparse sampling of
+    # a long period).
+    return min(float(len(records)), sum((hi - lo) / horizon + 1 for lo, hi in spans.values()))
 
 
 def _overlap_variance(e, files, ts, horizon):

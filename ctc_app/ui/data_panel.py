@@ -5,6 +5,9 @@ import os
 from PySide6.QtCore import QObject, QRunnable, Qt, QThreadPool, Signal
 from PySide6.QtWidgets import (
     QAbstractItemView,
+    QComboBox,
+    QLabel,
+    QStackedWidget,
     QFileDialog,
     QHBoxLayout,
     QHeaderView,
@@ -18,6 +21,7 @@ from PySide6.QtWidgets import (
 
 from ctc_app.core.datasets import book_stats, load_book, scan_folder
 from ctc_app.ui.common import note
+from ctc_app.ui.market_page import MarketDataPage
 
 COLUMNS = ["File", "Size", "Train", "Test", "States", "Period", "Mid first → last"]
 COL_TRAIN, COL_TEST = 2, 3
@@ -76,26 +80,55 @@ class DataPanel(QWidget):
         inspect.setToolTip("Parses the files (cached on disk after the first time) and shows their size and time range.")
         inspect.clicked.connect(self.inspect_all)
 
-        layout = QVBoxLayout(self)
-        layout.addLayout(top)
-        layout.addWidget(self.table, 1)
-        layout.addWidget(inspect)
-        layout.addWidget(note(
+        files_page = QWidget()
+        files_layout = QVBoxLayout(files_page)
+        files_layout.setContentsMargins(0, 0, 0, 0)
+        files_layout.addLayout(top)
+        files_layout.addWidget(self.table, 1)
+        files_layout.addWidget(inspect)
+        files_layout.addWidget(note(
             "Episodes are drawn from the <b>Train</b> files while training and from the <b>Test</b> files "
             "for evaluation. Use different files (ideally later in time) for testing, otherwise the results "
             "only show how well the agent memorised the training data."
         ))
+
+        self.market = MarketDataPage()
+        self.market.changed.connect(self.changed)
+
+        self.source = QComboBox()
+        self.source.addItem("Market data (collected / imported)", "market")
+        self.source.addItem("Order book files (.tsv)", "files")
+        self.source.setToolTip("Where training and test episodes come from.")
+        self.pages = QStackedWidget()
+        self.pages.addWidget(self.market)
+        self.pages.addWidget(files_page)
+        self.source.currentIndexChanged.connect(self._source_changed)
+        source_row = QHBoxLayout()
+        source_row.addWidget(QLabel("Data source"))
+        source_row.addWidget(self.source, 1)
+
+        layout = QVBoxLayout(self)
+        layout.addLayout(source_row)
+        layout.addWidget(self.pages, 1)
+
+    def _source_changed(self, index):
+        self.pages.setCurrentIndex(index)
+        self.changed.emit()
 
     # Config binding -------------------------------------------------------
 
     def set_config(self, data_cfg):
         self.folder.setText(data_cfg.folder)
         self.rescan(train=data_cfg.train_files, test=data_cfg.test_files)
+        self.market.set_config(data_cfg)
+        self.source.setCurrentIndex(self.source.findData(data_cfg.source))
 
     def apply_to(self, data_cfg):
+        data_cfg.source = self.source.currentData()
         data_cfg.folder = self.folder.text().strip()
         data_cfg.train_files = self._checked(COL_TRAIN)
         data_cfg.test_files = self._checked(COL_TEST)
+        self.market.apply_to(data_cfg)
 
     def _checked(self, column):
         out = []

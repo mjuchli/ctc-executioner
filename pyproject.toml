@@ -19,6 +19,9 @@ dependencies = [
     "stable-baselines3>=2.0.0",
     "PySide6-Essentials>=6.8",
     "pyqtgraph>=0.13.7",
+    "psutil>=5.9",
+    "ccxt>=4.5",
+    "pyarrow>=16",
 ]
 
 [project.optional-dependencies]

@@ -85,7 +85,7 @@ def test_realistic_fills_never_beat_resting_limit(book, side):
 def test_level_semantics(book, side, level, expected):
     assert level_offset(side, level) == pytest.approx(expected)
     cfg = RunConfig().env
-    cfg.side = side
+    cfg.side, cfg.level_unit = side, "usd"
     env = make_env(cfg)
     _, index = starts(book, 1, seed=3)[0]
     record = run_episode(env, FixedLevelPolicy(level, side), TEST_FILE, book, index, cfg)
@@ -93,6 +93,29 @@ def test_level_semantics(book, side, level, expected):
     anchor = record["best_ask"] if side == "SELL" else record["best_bid"]
     assert record["anchor"] == anchor
     assert first["price"] == pytest.approx(anchor + expected)
+
+
+@pytest.mark.parametrize("side,level", [("SELL", 10), ("SELL", -20), ("BUY", 10), ("BUY", -20)])
+def test_level_semantics_in_bps(book, side, level):
+    """Positive levels are more aggressive; one level is 1 bps of the anchor."""
+    cfg = RunConfig().env
+    cfg.side, cfg.level_min, cfg.level_max = side, -50, 50
+    assert cfg.level_unit == "bps"
+    env = make_env(cfg)
+    _, index = starts(book, 1, seed=3)[0]
+    record = run_episode(env, FixedLevelPolicy(level, side, "bps"), TEST_FILE, book, index, cfg)
+    anchor = record["best_ask"] if side == "SELL" else record["best_bid"]
+    sign = -1 if side == "SELL" else 1
+    assert record["steps"][0]["price"] == pytest.approx(anchor * (1 + sign * level * 1e-4))
+    # Plain-words name: a positive level is aggressive (sell below the ask,
+    # buy above the bid), a negative one passive.
+    expected = {
+        ("SELL", 10): "Sell 10 bps below ask, then market (aggressive)",
+        ("SELL", -20): "Sell 20 bps above ask, then market (passive)",
+        ("BUY", 10): "Buy 10 bps above bid, then market (aggressive)",
+        ("BUY", -20): "Buy 20 bps below bid, then market (passive)",
+    }
+    assert record["policy"] == expected[(side, level)]
 
 
 def test_market_now_matches_env_final_market_order(book):
@@ -144,6 +167,9 @@ def test_stats():
     # Other files never overlap.
     other = [dict(r, file="g") for r in apart]
     assert stats.independent_windows(apart + other) == 10
+    # Sparse episodes over a long period: at most one observation each.
+    sparse = [{"file": "f", "start_ts": 1000.0 * i, "horizon": 100} for i in range(3)]
+    assert stats.independent_windows(sparse) == 3
     a = [{"file": "f", "start_index": i, "start_ts": 1000.0 * i, "horizon": 100, "quality": q}
          for i, q in enumerate([1.0, 2.0, 3.0, 4.0])]
     b = [dict(r, quality=0.0) for r in a]
@@ -209,9 +235,11 @@ def mirrored(book):
 @pytest.mark.parametrize("policy", ["fixed-5", "fixed+10", "random"])
 def test_buy_is_the_mirror_image_of_sell(book, policy):
     mirror = mirrored(book)
+    # Mirroring prices only preserves additive ($) level steps, not bps.
     sell = RunConfig().env
+    sell.level_unit = "usd"
     buy = RunConfig().env
-    buy.side = "BUY"
+    buy.side, buy.level_unit = "BUY", "usd"
     env = make_env(sell)
     env_buy = make_env(buy)
 
@@ -242,7 +270,7 @@ def test_decisions_follow_the_episode_clock(book, step_seconds):
     """Every decision sees the book as of start + elapsed time, also when
     decisions are more frequent than book updates (~1.1 s apart)."""
     cfg = RunConfig().env
-    cfg.step_seconds = step_seconds
+    cfg.step_seconds, cfg.level_min, cfg.level_max = step_seconds, -50, 50
     env = make_env(cfg)
     states = book.getStates()
     ts = [s.getTimestamp().timestamp() for s in states]
@@ -277,7 +305,7 @@ def test_shortfall_rewards_add_up_to_execution_quality(book, side):
 def test_original_reward_double_counts_early_fills(book):
     """Documents why the original reward is not the default."""
     cfg = RunConfig().env
-    cfg.reward = "original"
+    cfg.reward, cfg.level_min, cfg.level_max = "original", -50, 50
     env = make_env(cfg)
     mismatched = 0
     for _, index in starts(book, 40, seed=7):
@@ -286,3 +314,54 @@ def test_original_reward_double_counts_early_fills(book):
         if filled_early and len(record["steps"]) > 1:
             mismatched += abs(record["env_return"] - (record["avg_price"] - record["best_ask"])) > 1e-6
     assert mismatched > 0
+
+
+@pytest.fixture(scope="module")
+def flat_book():
+    """A book that never changes: ask 10000.0 and up, bids 9999.9 and down,
+    0.1 BTC on every $0.10 level, one state per second."""
+    import datetime as dt
+
+    b = Orderbook()
+    b.createArtificial({
+        "startPrice": 10000.0, "endPrice": 10000.0, "levels": 50, "qtyPosition": 0.1,
+        "startTime": dt.datetime(2026, 1, 1), "duration": dt.timedelta(seconds=200),
+        "interval": dt.timedelta(seconds=1),
+    })
+    return b
+
+
+@pytest.mark.parametrize("impact", ["none", "step", "episode"])
+def test_market_impact_modes(flat_book, impact):
+    cfg = RunConfig().env
+    cfg.level_unit, cfg.level_min, cfg.level_max, cfg.market_impact = "usd", -50, 50, impact
+    env = make_env(cfg)
+    # Sell limit 2 levels below the ask (9999.80): crosses the two best bids
+    # (9999.90, 9999.80), 0.2 BTC per book state.
+    record = run_episode(env, FixedLevelPolicy(2, "SELL"), "flat", flat_book, 30, cfg)
+    limit_fills = [f for s in record["steps"] if s["order_type"] == "limit" for f in s["fills"]]
+    market_fills = [f for s in record["steps"] if s["order_type"] == "market" for f in s["fills"]]
+    assert record["qty_executed"] == pytest.approx(1.0)
+    if impact == "none":
+        # The same 0.2 BTC fills again in every state: done within the first step.
+        assert len(record["steps"]) == 1 and sum(f[1] for f in limit_fills) == pytest.approx(1.0)
+    elif impact == "step":
+        # Forgotten at every decision: 0.2 BTC per step, done after 5 steps.
+        assert len(record["steps"]) == 5
+        assert [round(sum(f[1] for f in s["fills"]), 9) for s in record["steps"]] == [0.2] * 5
+    else:
+        # Taken once for the whole episode; the final market order has to go
+        # below the two used-up levels.
+        assert sum(f[1] for f in limit_fills) == pytest.approx(0.2)
+        assert sum(f[1] for f in market_fills) == pytest.approx(0.8)
+        assert max(f[0] for f in market_fills) == pytest.approx(9999.7)
+        assert min(f[0] for f in market_fills) == pytest.approx(9999.0)
+
+
+def test_untouched_old_default_baselines_are_upgraded():
+    cfg = RunConfig()
+    cfg.eval.limit_levels = [0, 5, 10]
+    assert cfg.upgrade_defaults() and cfg.eval.limit_levels == [-10, -5, -2, 0, 2, 5]
+    custom = RunConfig()
+    custom.eval.limit_levels = [0, 3]
+    assert custom.upgrade_defaults() == [] and custom.eval.limit_levels == [0, 3]

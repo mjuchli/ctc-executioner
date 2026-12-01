@@ -18,11 +18,39 @@ def setting(default, help, **meta):
 
 @dataclass
 class DataConfig:
+    source: str = setting("files", "files: order book event files (.tsv). market: collected or imported market data.",
+                          choices=["files", "market"])
     folder: str = setting("data/events", "Folder with order book event files (.tsv).")
     train_files: list = setting([], "Files the agent trains on.")
     test_files: list = setting(
         [], "Files used for evaluation. Keep them separate from the training files to measure out-of-sample performance."
     )
+    venue: str = setting("bitfinex", "Venue of the market data.")
+    symbol: str = setting("BTC/USD", "Trading pair of the market data.")
+    train_start: str = setting("", "Start of the training period (UTC, YYYY-MM-DD HH:MM).")
+    train_end: str = setting("", "End of the training period (UTC, exclusive).")
+    test_start: str = setting("", "Start of the test period (UTC). Should be after the training period.")
+    test_end: str = setting("", "End of the test period (UTC, exclusive).")
+    interval_ms: int = setting(1000, "Book samples per interval: the book is replayed and sampled every this many ms.",
+                               min=50, max=60_000, step=50)
+    depth: int = setting(50, "Book levels per side kept per sample (the match engine fills against them).",
+                         min=5, max=500)
+
+    def train_keys(self):
+        """Dataset keys to train on (file paths or market data keys)."""
+        if self.source == "market":
+            return [self._market_key(self.train_start, self.train_end)]
+        return list(self.train_files)
+
+    def test_keys(self):
+        if self.source == "market":
+            return [self._market_key(self.test_start, self.test_end)]
+        return list(self.test_files)
+
+    def _market_key(self, start, end):
+        from ctc_app.core.datasets import market_key
+
+        return market_key(self.venue, self.symbol, start.strip(), end.strip(), self.interval_ms, self.depth)
 
 
 @dataclass
@@ -36,17 +64,24 @@ class EnvConfig:
     step_seconds: int = setting(
         10, "Seconds between decisions. The agent can re-place its limit order this often.", min=1, max=600, step=1
     )
+    level_unit: str = setting(
+        "bps",
+        "Size of one price level. bps: 0.01 % of the price (means the same at any price level). usd: $0.10 "
+        "(the original setting, made for BTC at ~$10k in 2018).",
+        choices=["bps", "usd"],
+    )
     level_min: int = setting(
-        -50,
-        "Lowest selectable price level. Limit prices are set in levels of $0.10 relative to the best price on "
-        "your own side, positive = more aggressive: a sell at level L is placed at best ask − L × $0.10, a buy at "
-        "best bid + L × $0.10. So the lowest level is the most passive price.",
+        -10,
+        "Most passive price level. Levels are relative to the best price on your own side (ask for sells, bid "
+        "for buys). Negative = passive, a better price for you: a sell at −10 is placed 10 levels above the ask, a "
+        "buy at −10 10 levels below the bid. Positive = aggressive: a sell at +10 is 10 levels below the ask, a "
+        "buy 10 levels above the bid.",
         min=-500, max=0,
     )
     level_max: int = setting(
-        50,
-        "Highest selectable price level, the most aggressive price (sell: ask − level × $0.10, buy: bid + "
-        "level × $0.10). To cross the spread with a limit order, it must exceed spread / $0.10.",
+        10,
+        "Most aggressive price level (positive = towards the other side of the book: sells lower, buys higher). "
+        "To cross the spread with a limit order, it must exceed the spread in levels.",
         min=0, max=500,
     )
     level_step: int = setting(1, "Spacing of the selectable price levels.", min=1, max=50)
@@ -62,6 +97,14 @@ class EnvConfig:
         "reusing the same liquidity. original overstates how well passive orders do.",
         choices=["realistic", "original"],
     )
+    market_impact: str = setting(
+        "episode",
+        "How long liquidity taken by our own fills stays used up (realistic fill model only). The recorded book "
+        "never shows our trades, so without this the same volume can fill us again. episode: for the rest of the "
+        "episode; a price level counts again only with volume beyond what we took (conservative). step: only "
+        "within one decision step. none: our fills never deplete the book (no market impact).",
+        choices=["episode", "step", "none"],
+    )
     reward: str = setting(
         "shortfall",
         "What the agent is rewarded for. shortfall: every fill earns (price − mid at the episode start) × "
@@ -74,6 +117,11 @@ class EnvConfig:
 
 @dataclass
 class TrainConfig:
+    init_model: str = setting(
+        "", "Train a new model from scratch, or continue training a saved one. A saved model only fits the settings "
+            "it was trained with: ✔ fits, ⚠ trained with different settings (its actions may mean something else), "
+            "✖ does not fit (different number of price levels, lookback, book levels or LSTM size)."
+    )
     episodes: int = setting(500, "Number of training episodes.", min=1, max=1_000_000, step=100)
     learning_rate: float = setting(1e-3, "Adam learning rate of the Q-network.", min=1e-6, max=1.0, step=1e-4, decimals=6)
     buffer_size: int = setting(50_000, "Replay buffer size (transitions).", min=100, max=10_000_000, step=1000)
@@ -96,9 +144,6 @@ class TrainConfig:
     exploration_final: float = setting(0.05, "Epsilon after the decay.", min=0.0, max=1.0, step=0.01, decimals=3)
     lstm_units: int = setting(512, "Hidden units of the LSTM that reads the order book history.", min=8, max=4096)
     seed: int = setting(0, "Random seed for training (episode sampling, network init, exploration).", min=0, max=2**31 - 1)
-    init_model: str = setting(
-        "", "Optional model (.zip) to continue training from. Must have been trained with the same environment settings."
-    )
 
 
 @dataclass
@@ -108,9 +153,11 @@ class EvalConfig:
     )
     seed: int = setting(1, "Random seed for picking the evaluation episodes.", min=0, max=2**31 - 1)
     limit_levels: list = setting(
-        [0, 5, 10],
+        [-10, -5, -2, 0, 2, 5],
         "Baselines that re-place a limit order at a fixed level every step and send the rest as a market order at "
-        "the end. Level 0 = at the best ask (sells) / best bid (buys); level 10 = $1.00 more aggressive.",
+        "the end. 0 = at the best price of your side (ask for sells, bid for buys). Negative = passive: a better "
+        "price for you (sell above the ask, buy below the bid), may not fill. Positive = aggressive: crosses "
+        "towards the other side to fill sooner.",
     )
     include_random: bool = setting(True, "Include a baseline that picks random levels.")
 
@@ -140,6 +187,20 @@ class RunConfig:
             eval=build(EvalConfig, d.get("eval")),
         )
 
+    # Earlier default baseline lists; settings that still have one were never
+    # customised and get the current default (with passive baselines).
+    OLD_DEFAULT_LIMIT_LEVELS = ([0, 5, 10], [0, 2, 5])
+
+    def upgrade_defaults(self):
+        """Replaces untouched old defaults in restored app settings (not in
+        saved runs, which must keep what was actually used). Returns the
+        names of the upgraded settings."""
+        upgraded = []
+        if self.eval.limit_levels in self.OLD_DEFAULT_LIMIT_LEVELS:
+            self.eval.limit_levels = EvalConfig().limit_levels
+            upgraded.append("Fixed-level baselines → %s" % ", ".join("%+d" % l if l else "0" for l in self.eval.limit_levels))
+        return upgraded
+
     def save(self, path):
         with open(path, "w") as f:
             json.dump(self.to_dict(), f, indent=2)
@@ -159,10 +220,21 @@ class RunConfig:
             problems.append("Lowest level must not be above the highest level.")
         if e.inventory <= 0:
             problems.append("Inventory must be positive.")
-        if not self.data.train_files:
-            problems.append("Select at least one training file.")
-        if not self.data.test_files:
-            problems.append("Select at least one test file.")
+        d = self.data
+        if d.source == "market":
+            from ctc_app.core.datasets import utc_us
+
+            for label, start, end in (("training", d.train_start, d.train_end), ("test", d.test_start, d.test_end)):
+                try:
+                    if utc_us(end) <= utc_us(start):
+                        problems.append("The %s period must end after it starts." % label)
+                except ValueError:
+                    problems.append("Enter the %s period as YYYY-MM-DD HH:MM (UTC)." % label)
+        else:
+            if not d.train_files:
+                problems.append("Select at least one training file.")
+            if not d.test_files:
+                problems.append("Select at least one test file.")
         t = self.train
         if t.exploration_final > t.exploration_initial:
             problems.append("Final epsilon is above initial epsilon.")
@@ -171,12 +243,24 @@ class RunConfig:
     def warnings(self):
         """Returns settings that work but make results less trustworthy."""
         warnings = []
-        overlap = set(self.data.train_files) & set(self.data.test_files)
-        if overlap:
-            warnings.append(
-                "Files used for both training and testing, so results are not out-of-sample: "
-                + ", ".join(sorted(overlap))
-            )
+        d = self.data
+        if d.source == "market":
+            from ctc_app.core.datasets import utc_us
+
+            try:
+                if utc_us(d.test_start) < utc_us(d.train_end) and utc_us(d.train_start) < utc_us(d.test_end):
+                    warnings.append("Training and test periods overlap, so results are not out-of-sample.")
+                elif utc_us(d.test_start) < utc_us(d.train_start):
+                    warnings.append("The test period is before the training period (look-ahead in time).")
+            except ValueError:
+                pass
+        else:
+            overlap = set(d.train_files) & set(d.test_files)
+            if overlap:
+                warnings.append(
+                    "Files used for both training and testing, so results are not out-of-sample: "
+                    + ", ".join(sorted(overlap))
+                )
         if self.eval.episodes < 100:
             warnings.append("Fewer than 100 evaluation episodes give wide confidence intervals.")
         return warnings

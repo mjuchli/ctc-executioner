@@ -1,7 +1,7 @@
 import copy
 from ctc_executioner.order_side import OrderSide
 from ctc_executioner.order_type import OrderType
-from ctc_executioner.match_engine import MatchEngine, FILL_ORIGINAL
+from ctc_executioner.match_engine import MatchEngine, FILL_ORIGINAL, IMPACT_EPISODE, IMPACT_STEP
 import numpy as np
 
 class Action(object):
@@ -16,6 +16,8 @@ class Action(object):
         self.state = None
         self.referencePrice = None
         self.fillModel = FILL_ORIGINAL
+        self.impact = IMPACT_STEP
+        self.consumed = {}  # liquidity used during the episode (IMPACT_EPISODE)
 
     def __str__(self):
         s = '----------ACTION----------\n'
@@ -162,7 +164,7 @@ class Action(object):
         return self
 
     def getMatchEngine(self, orderbook):
-        return MatchEngine(orderbook, self.getOrderbookIndex(), fillModel=self.fillModel)
+        return MatchEngine(orderbook, self.getOrderbookIndex(), fillModel=self.fillModel, impact=self.impact)
 
     def run(self, orderbook):
         """Runs action using match engine.
@@ -174,7 +176,8 @@ class Action(object):
         be evaluated or run over again (e.g. with a new runtime).
         """
         matchEngine = self.getMatchEngine(orderbook)
-        counterTrades, qtyRemain, index = matchEngine.matchOrder(self.getOrder(), self.getRuntime())
+        consumed = self.consumed if self.impact == IMPACT_EPISODE else None
+        counterTrades, qtyRemain, index = matchEngine.matchOrder(self.getOrder(), self.getRuntime(), consumed=consumed)
         self.setTrades(self.getTrades() + counterTrades) # appends trades!
         #self.setTrades(counterTrades) # only current trades!
         self.setOrderbookIndex(index=index)

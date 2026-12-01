@@ -111,3 +111,6 @@ monitor
 
 # app runs
 runs/
+
+# collected / imported market data (large)
+data/market/

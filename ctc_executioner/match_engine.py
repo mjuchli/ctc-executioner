@@ -19,14 +19,30 @@ import numpy as np
 FILL_ORIGINAL = "original"
 FILL_REALISTIC = "realistic"
 
+# Market impact of our own fills (FILL_REALISTIC only): how long liquidity we
+# took stays unavailable. The recorded book never reflects our trades, so
+# without this the same volume can fill us again.
+# IMPACT_EPISODE: for the rest of the episode. A level counts again only with
+#   the volume the recorded book shows beyond what we took (conservative).
+# IMPACT_STEP: within one matching period (decision step) only.
+# IMPACT_NONE: never; our fills do not deplete the book (no market impact).
+IMPACT_EPISODE = "episode"
+IMPACT_STEP = "step"
+IMPACT_NONE = "none"
+
+# Quantities below this are floating point residue (e.g. 1.0 - 8 * 0.1),
+# not something an exchange would fill.
+QTY_EPSILON = 1e-12
+
 
 class MatchEngine(object):
 
-    def __init__(self, orderbook, index=0, maxRuntime=100, fillModel=FILL_ORIGINAL):
+    def __init__(self, orderbook, index=0, maxRuntime=100, fillModel=FILL_ORIGINAL, impact=IMPACT_STEP):
         self.orderbook = orderbook
         self.index = index
         self.maxRuntime = maxRuntime
         self.fillModel = fillModel
+        self.impact = impact
         self.matches = set()
         self.recordMatches = False
         self._state_cache = {}  # Cache for orderbook states
@@ -187,7 +203,7 @@ class MatchEngine(object):
         remaining = order.getCty()
         orderPrice = order.getPrice()
         for p in bookSide:
-            if remaining <= 0.0:
+            if remaining <= QTY_EPSILON:
                 break
             price = p.getPrice()
             if order.getSide() == OrderSide.BUY and price > orderPrice:
@@ -195,7 +211,7 @@ class MatchEngine(object):
             if order.getSide() == OrderSide.SELL and price < orderPrice:
                 break
             available = p.getQty() - consumed.get(price, 0.0)
-            if available <= 0.0:
+            if available <= QTY_EPSILON:
                 continue
             qty = min(available, remaining)
             consumed[price] = consumed.get(price, 0.0) + qty
@@ -210,6 +226,37 @@ class MatchEngine(object):
                 )
             )
         return trades
+
+    def matchMarketOrderRealistic(self, order, orderbookState, consumed):
+        """Matches a market order at book prices, using only liquidity not
+        consumed before (see IMPACT_*); updates consumed."""
+        bookSide = orderbookState.getSellers() if order.getSide() == OrderSide.BUY else orderbookState.getBuyers()
+        trades = []
+        remaining = order.getCty()
+        for p in bookSide:
+            if remaining <= QTY_EPSILON:
+                break
+            price = p.getPrice()
+            available = p.getQty() - consumed.get(price, 0.0)
+            if available <= QTY_EPSILON:
+                continue
+            qty = min(available, remaining)
+            consumed[price] = consumed.get(price, 0.0) + qty
+            remaining = remaining - qty
+            trades.append(
+                Trade(
+                    orderSide=order.getSide(),
+                    orderType=OrderType.MARKET,
+                    cty=qty,
+                    price=price,
+                    timestamp=orderbookState.getTimestamp(),
+                )
+            )
+        return trades
+
+    def _consumedFor(self, consumed):
+        # IMPACT_NONE: every state sees the full recorded liquidity.
+        return {} if self.impact == IMPACT_NONE else consumed
 
     def matchMarketOrder(self, order, orderbookState):
         """
@@ -268,7 +315,7 @@ class MatchEngine(object):
 
         return partialTrades
 
-    def matchOrder(self, order, seconds=None):
+    def matchOrder(self, order, seconds=None, consumed=None):
         """
         Matches an Order according to its type.
 
@@ -301,7 +348,10 @@ class MatchEngine(object):
         i = self.index
         remaining = order.getCty()
         trades = []
-        consumed = {}  # liquidity used in this period, for FILL_REALISTIC
+        # Liquidity we used, for FILL_REALISTIC: passed in to carry it over
+        # the episode (IMPACT_EPISODE), otherwise for this period only.
+        if consumed is None:
+            consumed = {}
 
         # Cache start state timestamp for time calculations
         start_state = self.orderbook.getState(self.index)
@@ -332,10 +382,12 @@ class MatchEngine(object):
                         str(OrderType.LIMIT_T_MARKET) + " requires a time limit."
                     )
                 counterTrades = self.matchLimitOrderRealistic(
-                    order, orderbookState, resting=i != self.index, consumed=consumed
+                    order, orderbookState, resting=i != self.index, consumed=self._consumedFor(consumed)
                 )
             elif order.getType() == OrderType.LIMIT:
                 counterTrades = self.matchLimitOrder(order, orderbookState)
+            elif order.getType() == OrderType.MARKET and self.fillModel == FILL_REALISTIC:
+                counterTrades = self.matchMarketOrderRealistic(order, orderbookState, self._consumedFor(consumed))
             elif order.getType() == OrderType.MARKET:
                 counterTrades = self.matchMarketOrder(order, orderbookState)
             elif order.getType() == OrderType.LIMIT_T_MARKET:
@@ -374,9 +426,14 @@ class MatchEngine(object):
                 self._state_cache[i] = self.orderbook.getState(i)
             orderbookState = self._state_cache[i]
             logging.debug("Evaluate state %d:\n%s", i, orderbookState)
-            counterTrades = self.matchMarketOrder(order, orderbookState)
-            if not counterTrades:
-                raise Exception("Remaining market order matching failed.")
+            if self.fillModel == FILL_REALISTIC:
+                # May fill only partly when we used up the visible book;
+                # the rest then stays unexecuted.
+                counterTrades = self.matchMarketOrderRealistic(order, orderbookState, self._consumedFor(consumed))
+            else:
+                counterTrades = self.matchMarketOrder(order, orderbookState)
+                if not counterTrades:
+                    raise Exception("Remaining market order matching failed.")
             trades = trades + counterTrades
             logging.debug("Trades executed:")
             for counterTrade in counterTrades:

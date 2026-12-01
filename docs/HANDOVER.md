@@ -110,7 +110,192 @@ CTC_APP_SETTINGS=/tmp/x/settings.ini CTC_APP_RUNS=/tmp/x/runs QT_QPA_PLATFORM=of
 (`QSettings.setDefaultFormat` does NOT redirect `QSettings(org, app)`.)
 Never delete run folders by pattern in the project's `runs/`.
 
+## Open ideas (discussed, not started)
+
+- **Model compatibility.** A model only fits the "environment" settings it
+  was trained with: lookback / book levels / levels / LSTM size fix its
+  shapes (mismatch = load error); same-size but different level range,
+  side, inventory, horizon, interval, anchor, fill model, reward or
+  simulator version run silently with wrong meaning. Market data is free to
+  change (that is what evaluation tests). Proposal: model card (interface
+  settings + simulator version) saved with each model, checked before
+  evaluate / continue-training; "Continue from model" currently checks
+  nothing. Runs tab → Evaluate model is safe (uses the run's own settings).
+- **More general agent interface** (user decided 2026-12-01 to keep the
+  current one for now): inventory as a fraction, actions in bps of price
+  instead of $0.10 levels (2018 prices ~$10k vs today); time left stays in
+  seconds per the user.
+- **Single "Evaluate…" dialog** replacing "Evaluate baselines": choose
+  baselines only or a run's model, data from the panels, env from the model.
+
 ## Log
+
+### 2026-12-01 — Strategy names in words, passive baselines by default
+
+- User's intended strategy ("buy 10 cheaper / sell 10 higher, else market")
+  is the **passive** one = level −10; the default baselines were all at the
+  touch or aggressive, and "+" in names (price direction) vs "+" in levels
+  (aggressiveness) was confusing.
+- `episodes.limit_policy_name` now names strategies in words: "Sell 10 bps
+  above ask, then market (passive)", "Buy at the bid, then market", "Buy 5
+  bps above bid, then market (aggressive)"; `ui.common.short_name` → "10 bps
+  passive" / "at bid" / "5 bps aggr.". Level settings, chart axis and step
+  table say passive/aggressive. Default baselines: −10, −5, −2, 0, 2, 5.
+  (Old runs keep their old names in eval.json.)
+- `RunConfig.upgrade_defaults()` (called when the app restores its settings,
+  not for saved runs): an untouched old default baseline list ([0, 5, 10] or
+  [0, 2, 5]) becomes the new default; logged in the Log tab. The user's
+  saved list was [0, 5, 10] (never customised).
+- Bitfinex 8–10 Nov, horizon 100 s, 400 episodes: passive 5–10 bps leaves
+  92–99% to the final market order ≈ market order (−3.1 to −3.3 bps); best
+  is 2 bps aggressive (sell −2.31, buy −1.90 bps vs market −3.27 / −3.07).
+
+### 2026-12-01 — Replay showed a stale episode of another run
+
+- User saw "Limit at ask −10 bps" in the replay while the Evaluation (a BUY
+  run) correctly showed "Limit at bid +10 bps". Data was consistent; the
+  replay kept the episode of an earlier SELL run (it only auto-filled while
+  empty). Now `ReplayView.clear()` runs whenever the views switch to another
+  job or run or a new evaluation arrives, and the header names the run.
+- Confirmed the level semantics on real data: buy level +10 = bid + 10 bps
+  (aggressive, crosses the spread), sell level +10 = ask − 10 bps; names
+  show the price direction, level numbers show aggressiveness.
+
+### 2026-12-01 — Model choice: new vs. continue, with compatibility check
+
+- User hit `ValueError: Action spaces do not match: Discrete(101) != Discrete(21)`:
+  "Continue from model" still pointed at an old model (10 episodes, 2018
+  file, $ levels −50..50, 1 s). User asked to make "new vs. existing model"
+  clearer.
+- `ctc_app/core/compat.py`: `check_model(path, cfg)` (opens the zip: action
+  count, observation shape) and `check_trained_config(run_config, cfg)`
+  (cheap, from the run's config.json): errors = cannot fit (levels count,
+  lookback/book levels, LSTM units); warnings = different meaning (side,
+  level unit/range, inventory, horizon, interval, fill model, reward, market
+  impact, data source; missing keys of old runs get their old defaults).
+  Engine raises a readable ValueError; the app blocks (errors) or asks
+  (warnings) before queueing.
+- Settings → Training → **Model** (first row): "New model (train from
+  scratch)" or "✔/⚠/✖ Continue <run> (N episodes)" for every run with a
+  model, plus "Other file…", with a status line. Toolbar shows "Model: new"
+  / "Model: continues <run>".
+- Verified offscreen with isolated settings/runs. 41 tests pass.
+
+### 2026-12-01 — Market data in the app (Data panel)
+
+- Data panel: "Data source" switch (Market data / Order book files).
+  `ctc_app/ui/market_page.py`: venue + pair from `data/market`, available
+  periods (`replay.coverage`), UTC training/test period pickers, "Suggest
+  split" (first 70% train, last 30% test), book sampling interval + depth.
+- Readable dataset names (`datasets.display_name`) in the episode table,
+  replay header and runs list; "Evaluate model" takes source/test period/
+  sampling from the panel.
+- Fix: `stats.independent_windows` capped at the number of episodes (verdict
+  showed "100 episodes (105 independent time windows)").
+- Verified in the app offscreen (isolated settings/runs): Bitfinex BTC/USD
+  found with 240 h, train 6 h / test 3 h, Train + Evaluate finished, replay
+  of a real episode. 40 tests pass.
+- Note: the user's saved settings still have levels −50..+50 and a 1 s
+  decision interval (now interpreted in bps); suggest −10..+10 and 10 s.
+
+### 2026-12-01 — Market impact model (episode-wide liquidity consumption)
+
+- User decision: conservative model by default, with a switch to turn it off.
+- `MatchEngine(impact=…)` / env `marketImpact` / setting `EnvConfig.market_impact`:
+  `episode` (default in the app): liquidity we took stays used for the rest
+  of the episode; a level counts again only with recorded volume beyond what
+  we took; also applies to the final market order (`matchMarketOrderRealistic`,
+  which may leave a remainder unexecuted if the visible book is used up).
+  `step`: previous behaviour (per decision step). `none`: no market impact.
+  Ledger lives on the `Action` (one per episode). Legacy env default: `step`.
+- `QTY_EPSILON = 1e-12`: realistic matching ignores float residue (a test
+  caught a 1e-16 BTC "fill").
+- Tests `test_market_impact_modes` on a constant synthetic book (exact fills
+  per mode). 40 tests pass.
+- Bitfinex 8–10 Nov, 400 episodes: best baseline "ask − 2 bps" −2.04 (none)
+  / −2.14 (step) / −2.31 (episode) bps vs mid; market order −3.27. Its edge
+  over the market order shrinks 1.23 → 0.96 bps under the conservative model.
+
+### 2026-12-01 — Market data storage, Tardis import, streaming replay (M2a, part 1)
+
+- User answers: Tardis trial key (stored in the macOS **Keychain**, service
+  `ctc-executioner`, account `tardis`; read via
+  `ctc_app/market/secrets.py`, or env `TARDIS_API_KEY`; never in files),
+  pair BTC/USD, data inside the project (`data/market/`, git-ignored). Hint
+  from user: use streaming to keep memory low.
+- Trial access: all venues incl. bitfinex/kraken, 2026-11-01 .. 2026-11-10
+  (11th → HTTP 401).
+- `ctc_app/market/storage.py`: layout
+  `data/market/<venue>/<SYMBOL>/<book|trades>/<YYYY-MM-DD>/<HH>.parquet`,
+  Tardis-compatible columns (see module docstring). Env `CTC_MARKET_DATA`
+  overrides the root.
+- `ctc_app/market/tardis.py` (`python -m ctc_app.market.tardis --from
+  2026-11-01 --to 2026-11-10`): streamed download + chunked parse, atomic
+  hourly writes, `_SOURCE.json` per finished day (resumable). Imported
+  bitfinex BTC/USD 2026-11-01..10: 126 M book events, 0.9 M trades, 751 MB,
+  ~4 s/day, peak RAM 350 MB.
+- `ctc_app/market/replay.py`: streaming replay (only the live book in RAM)
+  into memory-mapped resampled arrays (`cache/v1_<interval>ms_d<depth>_…`):
+  top-N bid/ask price+size, validity mask (incomplete / crossed / stale >
+  30 s), trades. Warm-up from the latest snapshot before the range (bug
+  caught by the real-data test: mid-day ranges started with an empty book).
+  1 day, 1 s, depth 50: 7 s, 102 MB.
+- Tests `ctc_app/tests/test_market.py` (synthetic snapshots/removals/
+  reconnect/crossed/stale/hour spans/warm-up + real-data comparison with a
+  naive rebuild). 32 tests pass.
+
+- `ctc_app/market/book.py` `ArrayOrderbook`: env/MatchEngine/feature
+  interface over the memory-mapped cache; `episodeStarts(horizon, lookback)`
+  only where lookback + horizon are valid; features verified equal to the
+  original Orderbook (test).
+- Price levels in **bps** (`EnvConfig.level_unit`, env `levelUnit`, default
+  bps; "usd" = old $0.10): sell at ask·(1 − L·1e-4), buy at bid·(1 + L·1e-4).
+  Not yet rounded to the venue tick (Bitfinex: 5 significant digits).
+- Datasets: `DataConfig.source = "market"` with venue, symbol, UTC train/test
+  periods, interval, depth → keys `market:venue|symbol|start|end|ms|depth`
+  (`datasets.market_key`, `load_book` builds/loads the cache);
+  `train_keys()` / `test_keys()` used by the engine. Validation warns on
+  overlapping or reversed periods.
+- Bitfinex Nov 2026 (test 8–10 Nov): spread median 0.8 bps; |mid move| over
+  100 s median 3 bps, p90 11 bps; top-10 bid volume 0.32 BTC; market order
+  −3.3 bps; passive beyond ask+5 bps never fills, beyond ask−5 bps crosses.
+  Defaults now: levels −10..+10 bps (21 actions), baselines [0, 2, 5].
+- Train + evaluate on market data works headless (200 episodes: agent not
+  learned yet, 96% market share — expected).
+- **Open simulator issue, now material:** liquidity is reused across decision
+  steps (each step re-matches a snapshot that does not know our earlier
+  fills). With 0.3 BTC in the top 10 levels and a 1 BTC order, strategies
+  that repeatedly take the top levels (e.g. "ask − 2 bps") look too good.
+  Needs an episode-wide consumption model (decision pending with the user).
+- Dependencies added: psutil, ccxt, pyarrow. 37 tests pass.
+
+Next: app integration (Data panel: market source, venue/symbol, coverage,
+period pickers), episode-wide liquidity consumption, live collector (ccxt
+Bitfinex, L2 + trades + optional raw L3, publishes events locally), trade
+backfill from exchange REST, tick rounding.
+
+### 2026-12-01 — Design for live data collection and multi-venue trading
+
+- Design proposal in `docs/DESIGN_MARKET_DATA.md` (not implemented): ccxt
+  behind own `MarketDataSource` / `Broker` interfaces, long-running
+  collector writing hourly Parquet + manifest, time-range train/test split,
+  resampled books, paper → testnet → live with risk limits and Keychain keys.
+- Measured: ccxt 4.5.95 (installed in venv, not yet in requirements) covers
+  77 WebSocket venues; live BTC books today have $0.01–0.49 spreads and
+  ~200 level changes/s; the env's $0.10 price levels and 2018-calibrated
+  settings do not transfer, so instrument-aware levels (ticks/bps) become a
+  prerequisite.
+- User decisions: ccxt; Bitfinex (preferred) and Kraken; price levels in
+  bps; batch history collector; paper trading must keep recording.
+- Verified: exchanges give trade history only (no order book history);
+  Tardis normalized CSV (`incremental_book_L2`, `trades`) uses absolute
+  level sizes like our engine and becomes our on-disk schema; Bitfinex L3
+  raw book reachable via ccxt `params={"prec": "R0"}`; Bitfinex/Kraken have
+  no spot testnet (M4 becomes tiny live orders); Bitfinex prices use 5
+  significant digits; ccxt Bitfinex book depth only 25/100.
+- Order book engine must move to arrays + resampling + gap handling before
+  using collected data (design doc, "Order book engine").
+- Open questions for the user at the end of the design doc.
 
 ### 2026-11-29 — Job queue, force stop, orphaned jobs
 

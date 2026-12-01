@@ -7,7 +7,7 @@ its type, with the field's help text as tooltip and inline description.
 import json
 from dataclasses import fields
 
-from PySide6.QtCore import Signal
+from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -32,13 +32,15 @@ LABELS = {
     "inventory": "Inventory (BTC)",
     "horizon": "Horizon (s)",
     "step_seconds": "Decision interval (s)",
-    "level_min": "Lowest level (passive)",
-    "level_max": "Highest level (aggressive)",
+    "level_unit": "Level unit",
+    "level_min": "Most passive level (−)",
+    "level_max": "Most aggressive level (+)",
     "level_step": "Level step",
     "lookback": "Lookback (states)",
     "book_size": "Book levels",
     "fill_model": "Fill model",
     "reward": "Reward",
+    "market_impact": "Market impact",
     "episodes": "Episodes",
     "learning_rate": "Learning rate",
     "buffer_size": "Replay buffer",
@@ -54,8 +56,8 @@ LABELS = {
     "exploration_final": "Final ε",
     "lstm_units": "LSTM units",
     "seed": "Seed",
-    "init_model": "Continue from model",
-    "limit_levels": "Fixed-level baselines",
+    "init_model": "Model",
+    "limit_levels": "Fixed-level baselines (− passive, + aggr.)",
     "include_random": "Random baseline",
 }
 
@@ -66,23 +68,122 @@ GROUPS = [
 ]
 
 
-class _ModelPicker(QWidget):
+class _ModelChoice(QWidget):
+    """Start a new model, or continue training one saved in a run. Runs are
+    marked by whether their model fits the current settings."""
+
+    changed = Signal()
+    NEW = ""
+
     def __init__(self):
         super().__init__()
-        self.edit = QLineEdit()
-        self.edit.setPlaceholderText("new model")
-        button = QPushButton("…")
-        button.setFixedWidth(32)
-        button.clicked.connect(self._pick)
-        layout = QHBoxLayout(self)
+        self.config_provider = None  # set by the settings panel: current RunConfig
+        self.combo = QComboBox()
+        self.combo.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self.combo.setMinimumContentsLength(18)
+        self.combo.currentIndexChanged.connect(self._selected)
+        self.combo.showPopup = self._show_popup
+        browse = QPushButton("Other file…")
+        browse.clicked.connect(self._pick)
+        self.status = QLabel()
+        self.status.setWordWrap(True)
+        self.status.setTextFormat(Qt.TextFormat.RichText)
+        row = QHBoxLayout()
+        row.setContentsMargins(0, 0, 0, 0)
+        row.addWidget(self.combo, 1)
+        row.addWidget(browse)
+        layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
-        layout.addWidget(self.edit, 1)
-        layout.addWidget(button)
+        layout.addLayout(row)
+        layout.addWidget(self.status)
+        self._value = self.NEW
+        self._rebuild()
+
+    def value(self):
+        return self._value
+
+    def set_value(self, path):
+        self._value = path or self.NEW
+        self._rebuild()
+
+    def _runs(self):
+        from ctc_app.core.runs import list_runs
+
+        return [r for r in list_runs() if r.has_model()]
+
+    def _status_of(self, run_config):
+        """'ok', 'warn' or 'error' and the reasons, against the current settings."""
+        from ctc_app.core.compat import check_trained_config
+
+        if self.config_provider is None:
+            return "ok", []
+        errors, warnings = check_trained_config(run_config, self.config_provider())
+        if errors:
+            return "error", errors
+        return ("warn", warnings) if warnings else ("ok", [])
+
+    def _rebuild(self):
+        import json
+
+        self.combo.blockSignals(True)
+        self.combo.clear()
+        self.combo.addItem("New model (train from scratch)", self.NEW)
+        self._info = {}
+        for run in self._runs():
+            try:
+                with open(run.file("config.json")) as f:
+                    cfg = json.load(f)
+            except (OSError, ValueError):
+                continue
+            try:
+                with open(run.file("train_episodes.jsonl")) as f:
+                    episodes = sum(1 for line in f if line.strip())
+            except OSError:
+                episodes = 0
+            status, reasons = self._status_of(cfg)
+            mark = {"ok": "✔", "warn": "⚠", "error": "✖"}[status]
+            self.combo.addItem("%s Continue %s (%s episodes)" % (mark, run.name, "{:,}".format(episodes)), run.model_path)
+            self._info[run.model_path] = (status, reasons)
+        if self._value and self.combo.findData(self._value) < 0:
+            self.combo.addItem("Continue %s" % self._value, self._value)
+        self.combo.setCurrentIndex(max(0, self.combo.findData(self._value)))
+        self.combo.blockSignals(False)
+        self._update_status()
+
+    def _show_popup(self):
+        self._rebuild()
+        QComboBox.showPopup(self.combo)
+
+    def _selected(self, index):
+        self._value = self.combo.itemData(index) or self.NEW
+        self._update_status()
+        self.changed.emit()
 
     def _pick(self):
         path, _ = QFileDialog.getOpenFileName(self, "Model to continue from", "runs", "Model (*.zip)")
         if path:
-            self.edit.setText(path)
+            self.set_value(path)
+            self.changed.emit()
+
+    def refresh_status(self):
+        """Re-checks the selected model against changed settings."""
+        if self._value in self._info:
+            import json, os
+
+            with open(os.path.join(os.path.dirname(self._value), "config.json")) as f:
+                self._info[self._value] = self._status_of(json.load(f))
+        self._update_status()
+
+    def _update_status(self):
+        if not self._value:
+            self.status.setText("<small>A new model is trained from scratch with the current settings.</small>")
+            return
+        status, reasons = self._info.get(self._value, ("warn", ["Settings it was trained with are unknown."]))
+        color = {"ok": "#009E73", "warn": "#E69F00", "error": "#D55E00"}[status]
+        text = {"ok": "Fits the current settings.", "warn": "Trained with different settings:",
+                "error": "Does not fit the current settings:"}[status]
+        self.status.setText("<small><span style='color:%s'>%s</span> %s</small>"
+                            % (color, text, " ".join(reasons)))
 
 
 class SettingsPanel(QWidget):
@@ -163,8 +264,8 @@ class SettingsPanel(QWidget):
             w.setSingleStep(float(meta.get("step", 0.1)))
             w.valueChanged.connect(self.changed)
         elif f.name == "init_model":
-            w = _ModelPicker()
-            w.edit.textChanged.connect(self.changed)
+            w = _ModelChoice()
+            w.changed.connect(self.changed)
         elif f.type is list or f.type == "list":
             w = QLineEdit()
             w.setPlaceholderText("comma separated, e.g. 0, 5, 10")
@@ -186,8 +287,8 @@ class SettingsPanel(QWidget):
                 w.setChecked(bool(value))
             elif isinstance(w, (QSpinBox, QDoubleSpinBox)):
                 w.setValue(value)
-            elif isinstance(w, _ModelPicker):
-                w.edit.setText(value)
+            elif isinstance(w, _ModelChoice):
+                w.set_value(value)
             elif isinstance(value, list):
                 w.setText(", ".join(str(v) for v in value))
             else:
@@ -210,8 +311,8 @@ class SettingsPanel(QWidget):
                 value = w.isChecked()
             elif isinstance(w, (QSpinBox, QDoubleSpinBox)):
                 value = w.value()
-            elif isinstance(w, _ModelPicker):
-                value = w.edit.text().strip()
+            elif isinstance(w, _ModelChoice):
+                value = w.value()
             elif f.type is list or f.type == "list":
                 try:
                     value = [int(x) for x in w.text().replace(";", ",").split(",") if x.strip()]

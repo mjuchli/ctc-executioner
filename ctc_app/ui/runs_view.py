@@ -15,10 +15,11 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from ctc_app.core.datasets import display_name
 from ctc_app.core.runs import list_runs
 from ctc_app.ui.common import fmt, note
 
-COLUMNS = ["Run", "Train files", "Test files", "Trained episodes", "Model", "Agent vs best baseline $/BTC", "Fill model"]
+COLUMNS = ["Run", "Training data", "Test data", "Trained episodes", "Model", "Agent vs best baseline $/BTC", "Fill model"]
 
 
 class RunsView(QWidget):
@@ -91,8 +92,8 @@ class RunsView(QWidget):
                 vs = "baselines only"
             values = [
                 run.name,
-                ", ".join(p.split("/")[-1] for p in cfg.data.train_files) if cfg else "?",
-                ", ".join(p.split("/")[-1] for p in cfg.data.test_files) if cfg else "?",
+                ", ".join(display_name(k) for k in cfg.data.train_keys()) if cfg else "?",
+                ", ".join(display_name(k) for k in cfg.data.test_keys()) if cfg else "?",
                 "{:,}".format(episodes),
                 "yes" if run.has_model() else "–",
                 vs,

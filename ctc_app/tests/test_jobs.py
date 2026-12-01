@@ -108,3 +108,39 @@ def test_jobs_of_an_earlier_session_are_found_and_killed(tmp_path):
         assert found[0].status == jobs.KILLED
     finally:
         job.kill()
+
+
+def test_model_compatibility_check(tmp_path):
+    from ctc_app.core import engine
+    from ctc_app.core.compat import check_model
+
+    cfg = config("model")
+    cfg.train.episodes = 3
+    run = Run.create(cfg, root=str(tmp_path))
+    engine.train(cfg, run, lambda e: None)
+
+    assert check_model(run.model_path, cfg) == ([], [])
+
+    other = config("other")
+    other.train.lstm_units = cfg.train.lstm_units
+    other.env.level_min, other.env.level_max = -50, 50  # 101 instead of 21 actions
+    errors, _ = check_model(run.model_path, other)
+    assert any("21 price levels" in e and "give 101" in e for e in errors)
+
+    other = config("other")
+    other.env.lookback = 30
+    errors, _ = check_model(run.model_path, other)
+    assert any("lookback 30" in e for e in errors)
+
+    other = config("other")
+    other.env.step_seconds, other.env.level_unit = 5, "usd"
+    errors, warnings = check_model(run.model_path, other)
+    assert errors == []
+    assert any("decision interval 10" in w for w in warnings) and any("price level unit bps" in w for w in warnings)
+
+    # Continuing training refuses an incompatible model with a readable error.
+    other = config("other")
+    other.env.level_min = -20
+    other.train.init_model = run.model_path
+    with pytest.raises(ValueError, match="price levels"):
+        engine.train(other, None, lambda e: None)

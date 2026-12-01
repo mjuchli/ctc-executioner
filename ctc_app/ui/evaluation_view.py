@@ -16,6 +16,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from ctc_app.core.datasets import display_name
 from ctc_app.core.episodes import AGENT
 from ctc_app.ui.common import fmt, fmt_ci, fmt_pct, note, short_name, strategy_color, style_plot, zero_line
 
@@ -250,7 +251,7 @@ class EvaluationView(QWidget):
             first = _SortableItem(str(row + 1))
             first.setData(Qt.ItemDataRole.UserRole, row)
             self.episodes.setItem(row, 0, first)
-            self.episodes.setItem(row, 1, QTableWidgetItem(r["file"].split("/")[-1]))
+            self.episodes.setItem(row, 1, QTableWidgetItem(display_name(r["file"])))
             self.episodes.setItem(row, 2, QTableWidgetItem(r["start_time"]))
             for col, name in enumerate(names, start=3):
                 q = records[name][row]["quality"]

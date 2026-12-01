@@ -22,7 +22,7 @@ from stable_baselines3.common.vec_env import DummyVecEnv
 from stable_baselines3.dqn.policies import DQNPolicy
 
 from ctc_app.core import stats
-from ctc_app.core.datasets import load_book, sample_episode_starts
+from ctc_app.core.datasets import display_name, load_book, sample_episode_starts
 from ctc_app.core.episodes import (
     AGENT,
     MARKET_NOW,
@@ -37,11 +37,11 @@ from ctc_app.core.episodes import (
 from ctc_executioner.agent_utils.sb3_policy import LSTMFeatureExtractor
 
 
-def load_books(files, emit):
+def load_books(keys, emit):
     books = {}
-    for path in files:
-        emit({"type": "log", "message": "Loading %s ..." % path})
-        books[path] = load_book(path)
+    for key in keys:
+        emit({"type": "log", "message": "Loading %s ..." % display_name(key)})
+        books[key] = load_book(key, progress=lambda m: emit({"type": "log", "message": m}))
     return books
 
 
@@ -101,13 +101,20 @@ def train(cfg, run, emit, should_stop=lambda: False):
     random.seed(t.seed)
     np.random.seed(t.seed)
     torch.manual_seed(t.seed)
-    books = load_books(cfg.data.train_files, emit)
+    books = load_books(cfg.data.train_keys(), emit)
 
     env = make_env(cfg.env)
     recorder = EpisodeRecorder(env, books, cfg.env, AGENT, np.random.default_rng(t.seed))
     vec_env = DummyVecEnv([lambda: recorder])
 
     if t.init_model:
+        from ctc_app.core.compat import check_model
+
+        errors, warnings = check_model(t.init_model, cfg)
+        if errors:
+            raise ValueError("Cannot continue from %s:\n%s" % (t.init_model, "\n".join(errors)))
+        for w in warnings:
+            emit({"type": "log", "message": "Warning: " + w})
         emit({"type": "log", "message": "Continuing training from %s" % t.init_model})
         model = load_model(t.init_model, t, env=vec_env)
     else:
@@ -158,7 +165,7 @@ def evaluate(cfg, run, emit, model=None, should_stop=lambda: False):
     """Runs the agent (if given) and all baselines on the same episodes drawn
     from cfg.data.test_files."""
     e = cfg.eval
-    books = load_books(cfg.data.test_files, emit)
+    books = load_books(cfg.data.test_keys(), emit)
     env = make_env(cfg.env)
     rng = np.random.default_rng(e.seed)
     starts = sample_episode_starts(books, cfg.env.horizon, cfg.env.lookback, e.episodes, rng)
@@ -166,7 +173,7 @@ def evaluate(cfg, run, emit, model=None, should_stop=lambda: False):
     policies = []
     for level in e.limit_levels:
         if level in env.levels:
-            policies.append(FixedLevelPolicy(level, cfg.env.side))
+            policies.append(FixedLevelPolicy(level, cfg.env.side, cfg.env.level_unit))
         else:
             emit({"type": "log", "message": "Skipping baseline level %d: not a selectable level." % level})
     if e.include_random:

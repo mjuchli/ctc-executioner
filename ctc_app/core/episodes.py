@@ -20,7 +20,7 @@ RANDOM = "Random levels"
 AGENT = "Agent (DQN)"
 
 
-LEVEL_SIZE = 0.1  # $ per price level, see ExecutionEnv._limitPrice
+LEVEL_SIZE = 0.1  # $ per price level in "usd" units, see ExecutionEnv._limitPrice
 
 
 def anchor_name(side):
@@ -28,17 +28,25 @@ def anchor_name(side):
     return "ask" if side == "SELL" else "bid"
 
 
-def level_offset(side, level):
+def level_offset(side, level, unit="usd"):
     """Limit price relative to the anchor (best ask for sells, best bid for
-    buys), in $. Positive levels are more aggressive: lower for sells, higher
-    for buys."""
-    return (-level if side == "SELL" else level) * LEVEL_SIZE
+    buys), in $ ("usd") or bps ("bps"). Positive levels are more aggressive:
+    lower for sells, higher for buys."""
+    return (-level if side == "SELL" else level) * (LEVEL_SIZE if unit == "usd" else 1)
 
 
-def limit_policy_name(side, level):
+def limit_policy_name(side, level, unit="usd"):
+    """Plain-words name of a fixed-level strategy, e.g. "Sell 10 bps above
+    ask, then market (passive)". Avoids signs: a + means a higher price for
+    the name's reader but a more aggressive level in the settings."""
+    verb, anchor = ("Sell", "ask") if side == "SELL" else ("Buy", "bid")
     if level == 0:
-        return "Limit at %s, then market" % anchor_name(side)
-    return "Limit at %s %+.2f, then market" % (anchor_name(side), level_offset(side, level))
+        return "%s at the %s, then market" % (verb, anchor)
+    offset = level_offset(side, level, unit)
+    amount = "%d bps" % abs(offset) if unit == "bps" else "$%.2f" % abs(offset)
+    where = "above" if offset > 0 else "below"
+    kind = "aggressive" if level > 0 else "passive"
+    return "%s %s %s %s, then market (%s)" % (verb, amount, where, anchor, kind)
 
 
 def make_env(env_cfg, book=None):
@@ -56,6 +64,8 @@ def make_env(env_cfg, book=None):
         fillModel=env_cfg.fill_model,
         priceAnchor=ANCHOR_OWN_SIDE,
         rewardMode=env_cfg.reward,
+        levelUnit=env_cfg.level_unit,
+        marketImpact=env_cfg.market_impact,
     )
     return env
 
@@ -116,9 +126,9 @@ class Policy:
 
 
 class FixedLevelPolicy(Policy):
-    def __init__(self, level, side):
+    def __init__(self, level, side, unit="usd"):
         self.level = level
-        self.name = limit_policy_name(side, level)
+        self.name = limit_policy_name(side, level, unit)
 
     def act(self, env, obs):
         return env.levels.index(self.level)
@@ -198,13 +208,10 @@ class EpisodeRecorder(gym.Wrapper):
         self.rng = rng
         self.completed = []
         self._steps = None
-        from ctc_app.core.datasets import episode_start_range
+        from ctc_app.core.datasets import count_episode_starts
 
         keys = sorted(books)
-        sizes = []
-        for k in keys:
-            first, last = episode_start_range(books[k], env_cfg.horizon, env_cfg.lookback)
-            sizes.append(max(0, last - first))
+        sizes = [count_episode_starts(books[k], env_cfg.horizon, env_cfg.lookback) for k in keys]
         if sum(sizes) == 0:
             raise ValueError("No training file has enough data for the horizon and lookback.")
         self._keys = keys
