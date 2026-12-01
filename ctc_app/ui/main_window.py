@@ -103,8 +103,8 @@ class MainWindow(QMainWindow):
         self.data.log.connect(self.log)
         self.settings.changed.connect(self._validate)
         self.settings.presetLoaded.connect(lambda cfg: self.data.set_config(cfg.data))
-        self.training.episodeClicked.connect(lambda r: self._replay({AGENT: r}))
-        self.evaluation.episodeRequested.connect(self._replay)
+        self.training.episodeClicked.connect(self._replay_training)
+        self.evaluation.episodeRequested.connect(self._replay_evaluation)
         self.runs.openRun.connect(self.open_run)
         self.runs.useSettings.connect(self.use_run_settings)
         self.runs.evaluateRun.connect(self.evaluate_run)
@@ -269,6 +269,7 @@ class MainWindow(QMainWindow):
         """Shows a job's progress and results in the Training and Evaluation views."""
         self.shown = entry
         self.replay.clear()
+        self.replay.set_config(entry.config)
         running = entry.status in jobs.ACTIVE
         self.training.load(entry.train_records, entry.train_target, t_start=entry.started if running else None)
         if entry.eval_result is not None:
@@ -345,6 +346,10 @@ class MainWindow(QMainWindow):
         self.shown = None
         self._opened_run = run.name
         self.replay.clear()
+        try:
+            self.replay.set_config(run.config())
+        except Exception:
+            self.replay.set_config(None)
         self._update_controls()
         self.setWindowTitle("CTC Executioner — run %s" % run.name)
         cfg = run.config()
@@ -389,21 +394,28 @@ class MainWindow(QMainWindow):
             return
         result = self.evaluation.result
         if result and result["records"].get(result["baseline"]):
-            self.replay.show_episode(
-                {name: recs[0] for name, recs in result["records"].items()},
-                note="Showing evaluation episode 1. Double-click a row in the Evaluation tab's Episodes table to pick another.",
-                source=self._source_name(),
-            )
+            self._replay_evaluation(0, note="Showing evaluation episode 1. Use ◀ ▶ or the Episodes table of the "
+                                             "Evaluation tab to pick another.", switch=False)
         elif self.training.records:
-            self.replay.show_episode(
-                {AGENT: self.training.records[-1]},
-                note="Showing the latest training episode. Click a dot in the Training tab's chart to pick another.",
-                source=self._source_name(),
-            )
+            self._replay_training(self.training.records[-1], note="Showing the latest training episode. Use ◀ ▶ "
+                                  "or click a dot in the Training tab's chart to pick another.", switch=False)
 
-    def _replay(self, records):
-        self.replay.show_episode(records, source=self._source_name())
-        self.tabs.setCurrentWidget(self.replay)
+    def _replay_evaluation(self, index, note=None, switch=True):
+        result = self.evaluation.result
+        n = len(result["records"][result["baseline"]])
+        episodes = [{name: recs[i] for name, recs in result["records"].items()} for i in range(n)]
+        self.replay.set_episodes(episodes, index, kind="evaluation", best=result.get("best_baseline"),
+                                 note=note, source=self._source_name())
+        if switch:
+            self.tabs.setCurrentWidget(self.replay)
+
+    def _replay_training(self, record, note=None, switch=True):
+        records = self.training.records
+        index = next((i for i, r in enumerate(records) if r is record), len(records) - 1)
+        self.replay.set_episodes([{AGENT: r} for r in records], index, kind="training", note=note,
+                                 source=self._source_name())
+        if switch:
+            self.tabs.setCurrentWidget(self.replay)
 
     def log(self, message):
         self.log_view.appendPlainText(message)

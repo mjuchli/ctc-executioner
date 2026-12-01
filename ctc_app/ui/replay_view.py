@@ -3,6 +3,7 @@
 import numpy as np
 import pyqtgraph as pg
 from PySide6.QtCore import Qt
+from PySide6.QtGui import QKeySequence
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QApplication,
@@ -11,6 +12,8 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QHeaderView,
     QLabel,
+    QPushButton,
+    QSpinBox,
     QSplitter,
     QTableWidget,
     QTableWidgetItem,
@@ -19,7 +22,7 @@ from PySide6.QtWidgets import (
 )
 
 from ctc_app.core.datasets import display_name, load_book
-from ctc_app.ui.common import fmt, muted_color, note, strategy_color, style_plot
+from ctc_app.ui.common import fmt, muted_color, note, strategy_color, style_plot, text_color
 
 STEP_COLUMNS = ["Step", "Time left (s)", "Inventory", "Level", "Order", "Limit price", "vs ask/bid at step", "Filled", "Avg fill", "Reward"]
 
@@ -44,6 +47,39 @@ class ReplayView(QWidget):
         self.overlay = QCheckBox("Show all strategies")
         self.overlay.setToolTip("Overlay the orders and fills of every strategy on this episode.")
         self.overlay.toggled.connect(self._draw)
+        # Navigation through the episodes of an evaluation (or training).
+        self.prev = QPushButton("◀ Previous")
+        self.prev.setShortcut(QKeySequence("Ctrl+Left"))
+        self.prev.setToolTip("Previous episode (⌘←)")
+        self.next = QPushButton("Next ▶")
+        self.next.setShortcut(QKeySequence("Ctrl+Right"))
+        self.next.setToolTip("Next episode (⌘→)")
+        self.position = QSpinBox()
+        self.position.setMinimum(1)
+        self.total = QLabel()
+        self.order = QComboBox()
+        self.order.setToolTip("Order to step through the episodes in.")
+        self.prev.clicked.connect(lambda: self._go(self.position.value() - 1))
+        self.next.clicked.connect(lambda: self._go(self.position.value() + 1))
+        self.position.valueChanged.connect(lambda v: self._go(v))
+        self.order.currentIndexChanged.connect(self._reorder)
+        nav = QHBoxLayout()
+        nav.addWidget(self.prev)
+        nav.addWidget(QLabel("Episode"))
+        nav.addWidget(self.position)
+        nav.addWidget(self.total)
+        nav.addWidget(self.next)
+        nav.addSpacing(16)
+        nav.addWidget(QLabel("Order"))
+        nav.addWidget(self.order, 1)
+        self.nav = QWidget()
+        self.nav.setLayout(nav)
+        self.nav.hide()
+        self._episodes = []  # [{strategy: record}], all of one evaluation or training
+        self._order = []  # indices into _episodes in the chosen order
+        self._best = None
+        self._kind = ""
+
         controls = QHBoxLayout()
         controls.addWidget(QLabel("Strategy"))
         controls.addWidget(self.strategy, 1)
@@ -52,25 +88,38 @@ class ReplayView(QWidget):
         self.price = style_plot(pg.PlotWidget(), "Order book and orders", "price", "seconds since episode start")
         self.inventory = style_plot(pg.PlotWidget(), "Remaining inventory", "BTC", "seconds since episode start")
         self.inventory.setXLink(self.price)
-        self.inventory.setMaximumHeight(220)
+        self.agent_view = style_plot(pg.PlotWidget(), "Agent's view", "price input (bps)", "states before the decision (0 = now)")
+        self.env_cfg = None  # environment settings of the run (features, lookback, ...)
+        self.config = None  # the run's RunConfig
+        self._step = 0
 
         self.steps = QTableWidget(0, len(STEP_COLUMNS))
         self.steps.setHorizontalHeaderLabels(STEP_COLUMNS)
         self.steps.verticalHeader().setVisible(False)
         self.steps.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.steps.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
+        self.steps.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self.steps.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        self.steps.itemSelectionChanged.connect(self._step_selected)
 
         plots = QWidget()
         plots_layout = QVBoxLayout(plots)
         plots_layout.setContentsMargins(0, 0, 0, 0)
         plots_layout.addWidget(self.price, 3)
-        plots_layout.addWidget(self.inventory, 1)
+        lower = QHBoxLayout()
+        lower.addWidget(self.inventory, 1)
+        lower.addWidget(self.agent_view, 1)
+        lower_widget = QWidget()
+        lower_widget.setLayout(lower)
+        lower_widget.setMinimumHeight(240)
+        plots_layout.addWidget(lower_widget, 2)
         splitter = QSplitter(Qt.Orientation.Vertical)
         splitter.addWidget(plots)
         splitter.addWidget(self.steps)
         splitter.setSizes([600, 200])
 
         layout = QVBoxLayout(self)
+        layout.addWidget(self.nav)
         layout.addWidget(self.header)
         layout.addLayout(controls)
         layout.addWidget(splitter, 1)
@@ -79,20 +128,95 @@ class ReplayView(QWidget):
             "each decision step while the order rests. Dots: fills (size ∝ quantity); triangles: the final market "
             "order. A sell fills when the bids reach its limit price, a buy when the asks do. Levels: negative = "
             "passive (sell above the ask, buy below the bid), positive = aggressive (sell below the ask, buy above "
-            "the bid); a level is 1 bps or $0.10, see Settings."
+            "the bid); a level is 1 bps or $0.10, see Settings. <b>Agent's view</b>: the book features the agent "
+            "received at the step selected in the table (its feature settings, bps from the current best ask for "
+            "\"window\"), and the price of the order it placed."
         ))
 
     def clear(self):
         """Forgets the shown episode (e.g. when the app shows another run)."""
         self.records = {}
         self._note = None
+        self._rec = None
+        self._step = 0
+        self._episodes = []
+        self._order = []
+        self.nav.hide()
         self.strategy.blockSignals(True)
         self.strategy.clear()
         self.strategy.blockSignals(False)
         self.price.clear()
         self.inventory.clear()
+        self.agent_view.clear()
         self.steps.setRowCount(0)
         self.header.setText(self.EMPTY)
+
+    ORDERS_EVAL = [
+        ("In time order", None),
+        ("Agent: worst first", "agent"),
+        ("Agent: best first", "-agent"),
+        ("Agent vs best fixed strategy: worst first", "diff"),
+        ("Agent vs best fixed strategy: best first", "-diff"),
+    ]
+    ORDERS_TRAIN = [("In time order", None), ("Worst first", "agent"), ("Best first", "-agent")]
+
+    def set_episodes(self, episodes, index, kind="evaluation", best=None, note=None, source=None):
+        """Shows episode `index` of a collection and enables stepping through
+        it. episodes: [{strategy: record}]; best: the best fixed strategy (for
+        the comparison order)."""
+        self._episodes = episodes
+        self._kind = kind
+        self._best = best
+        agent = "Agent (DQN)"
+        has_agent = bool(episodes) and agent in episodes[0]
+        orders = self.ORDERS_EVAL if kind == "evaluation" and has_agent and best else self.ORDERS_TRAIN if has_agent else self.ORDERS_TRAIN[:1]
+        self.order.blockSignals(True)
+        self.order.clear()
+        for label, key in orders:
+            self.order.addItem(label, key)
+        self.order.blockSignals(False)
+        self._order = list(range(len(episodes)))
+        self.nav.setVisible(len(episodes) > 1)
+        self._note_for = note
+        self._show_position(self._order.index(index) + 1, source=source)
+
+    def _reorder(self):
+        if not self._episodes:
+            return
+        current = self._order[self.position.value() - 1]
+        key = self.order.currentData()
+        agent = "Agent (DQN)"
+        if key is None:
+            self._order = list(range(len(self._episodes)))
+        else:
+            def value(i):
+                ep = self._episodes[i]
+                q = ep[agent]["quality"]
+                return q - ep[self._best]["quality"] if key.endswith("diff") else q
+            self._order = sorted(range(len(self._episodes)), key=value, reverse=key.startswith("-"))
+        # Start at the top of the new order (that is why one sorts).
+        self._show_position(1 if key else self._order.index(current) + 1)
+
+    def _go(self, position):
+        if self._episodes and 1 <= position <= len(self._order) and position != getattr(self, "_position", None):
+            self._show_position(position)
+
+    def _show_position(self, position, source=None):
+        self._position = position
+        self.position.blockSignals(True)
+        self.position.setMaximum(max(1, len(self._order)))
+        self.position.setValue(position)
+        self.position.blockSignals(False)
+        self.prev.setEnabled(position > 1)
+        self.next.setEnabled(position < len(self._order))
+        index = self._order[position - 1]
+        self.total.setText("of %d  (%s episode #%d)" % (len(self._order), self._kind, index + 1))
+        self.show_episode(self._episodes[index], note=self._note_for, source=source)
+        self._note_for = None  # the note only applies to the first episode shown
+
+    def set_config(self, config):
+        """RunConfig of the run the episodes belong to (for the agent's view)."""
+        self.config = config
 
     def show_episode(self, records, note=None, source=None):
         """records: {strategy: record}, all for the same episode. note: why
@@ -198,7 +322,11 @@ class ReplayView(QWidget):
             self.inventory.plot(inv_x, inv_y, pen=pg.mkPen(color, width=2), name=r["policy"])
         self.price.enableAutoRange()
         self.inventory.setYRange(0, rec["inventory"] * 1.05)
+        self._rec = rec
         self._steps_table(rec)
+        self._step = min(self._step, len(rec["steps"]) - 1) if rec["steps"] else 0
+        self.steps.selectRow(self._step)
+        self._draw_agent_view()
 
     def _steps_table(self, rec):
         steps = rec["steps"]
@@ -222,3 +350,51 @@ class ReplayView(QWidget):
                 if col != 4:
                     item.setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
                 self.steps.setItem(row, col, item)
+
+    def _step_selected(self):
+        rows = self.steps.selectionModel().selectedRows()
+        if rows and rows[0].row() != self._step:
+            self._step = rows[0].row()
+            self._draw_agent_view()
+
+    def _draw_agent_view(self):
+        """What the agent saw at the selected step: its book features over the
+        lookback, computed with the run's feature settings, and where it put
+        its order relative to the current best ask/bid."""
+        from ctc_executioner import features as feat
+
+        view = self.agent_view
+        view.clear()
+        rec = getattr(self, "_rec", None)
+        if rec is None or not rec["steps"] or self.config is None:
+            view.setTitle("Agent's view (not available)", color=muted_color().name(), size="10pt")
+            return
+        env = self.config.env
+        representation = env.features if self.config.sim_version >= 3 else "state"
+        smoothing = env.smoothing if self.config.sim_version >= 3 else "none"
+        step = rec["steps"][self._step]
+        index = step["index_start"]
+        if index < feat.history(env.lookback, smoothing, env.smoothing_window):
+            view.setTitle("Agent's view (not enough history)", size="10pt")
+            return
+        f = feat.book_features(self._book, index, env.lookback, qty=rec["inventory"], levels=env.book_size,
+                               representation=representation, smoothing=smoothing, window=env.smoothing_window)
+        bids, asks = f[0::2, :, 0], f[1::2, :, 0]
+        present_b, present_a = f[0::2, :, 1] > 0, f[1::2, :, 1] > 0
+        x = np.arange(-env.lookback + 1, 1)
+        color = strategy_color(rec["policy"])
+        for lvl in range(1, env.book_size):
+            view.plot(x[present_a[:, lvl]], asks[present_a[:, lvl], lvl], pen=pg.mkPen(color + "40", width=1))
+            view.plot(x[present_b[:, lvl]], bids[present_b[:, lvl], lvl],
+                      pen=pg.mkPen(color + "40", width=1, style=Qt.PenStyle.DashLine))
+        view.plot(x, asks[:, 0], pen=pg.mkPen(color, width=2.5), name="best ask")
+        view.plot(x, bids[:, 0], pen=pg.mkPen(color, width=2.5, style=Qt.PenStyle.DashLine), name="best bid")
+        if step["price"] is not None:
+            # The order in the same units: bps from the current best ask.
+            ask_now = self._book.getState(index).getBestAsk()
+            y = (step["price"] / ask_now - 1.0) * 1e4
+            view.addItem(pg.InfiniteLine(pos=y, angle=0, pen=pg.mkPen(muted_color(), width=2),
+                                         label="order (level %+d)" % step["level"], labelOpts={"position": 0.15}))
+        smooth = "" if smoothing == "none" else ", %s %d" % (smoothing, env.smoothing_window)
+        view.setTitle("Agent's view at step %d — \"%s\" features%s" % (self._step + 1, representation, smooth),
+                      color=text_color().name(), size="10pt")

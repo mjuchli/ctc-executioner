@@ -21,35 +21,37 @@ User decisions so far: PySide6 + pyqtgraph; ccxt behind own interfaces;
 Bitfinex (preferred) and Kraken; price levels in bps; conservative market
 impact with a switch; history via Tardis; data inside the project.
 
-## Status at a glance
+## Status at a glance (end of 2026-12-02 session)
 
-- Branch `ui` (master merged in, incl. the citation commit). All code is
-  committed; only README.md and this file were updated afterwards
-  (uncommitted at the end of the 2026-12-01 session).
-- 42 tests pass (`python -m pytest ctc_app/tests`, ~15 s).
-- README is up to date (app, market data, simulator assumptions, tests).
-- Imported data: `data/market/bitfinex/BTC-USD` (book + trades,
-  2026-11-01..10, 751 MB). Tardis trial key in the macOS Keychain (service
-  `ctc-executioner`, account `tardis`); the trial covers 2026-11-01..10 only.
-- The agent does **not** beat the best simple baseline yet. On Bitfinex
-  (8–10 Nov, 100 s horizon, 1 BTC) the best fixed strategy is 2 bps
-  aggressive (sell −2.31 / buy −1.90 bps vs market −3.27 / −3.07). Longer
-  training runs with the fixed reward/clock/impact have not been done; the
-  default training hyperparameters are still unvalidated (round-2
-  experiments were stopped by the user because they used ~10 GB / 15 cores;
-  run them sequentially).
+- Branch `ui`. Uncommitted: replay navigation (`ctc_app/ui/evaluation_view.py`,
+  `main_window.py`, `replay_view.py`) and this file; everything else committed.
+- 55 tests pass (`python -m pytest ctc_app/tests`); `python tools/sanity.py`
+  passes rising/oscillating with the default "window" features.
+- Simulator version 3: price features "window" (default) / "state", causal
+  smoothing (none / moving average / exponential). Training defaults tuned
+  for the M5 Max (mps, batch 128, update every 4 steps, LSTM 128): ~390
+  steps/s, 3,000 episodes ≈ 1 min.
+- **The agent still does not beat the best fixed strategy on Bitfinex**
+  (best: 2 bps aggressive, −2.32 bps sell / −1.96 buy vs market −3.27 / −3.07);
+  in-sample also worse; agents lean passive. On synthetic data it learns
+  (rising: optimum; oscillating: beats every fixed strategy with "window").
+- Imported data: bitfinex BTC/USD 2026-11-01..10 (Tardis trial, key in the
+  Keychain). App: Data panel (market periods), Settings (model brings and
+  locks its settings), Jobs panel/queue, Evaluation verdict (overlap-aware
+  CIs), Episode replay with navigation + "Agent's view", Runs.
 
 ## Next steps (suggested order)
 
-1. Live collector (`python -m ctc_app.collect`, ccxt Bitfinex WS: L2 book
-   diffs + trades + optional raw L3 `prec R0`, periodic snapshots, hourly
-   Parquet in the same schema, `status.json`, local event publishing for
-   paper trading). See design doc.
-2. Trade backfill from exchange REST; tick rounding of limit prices
-   (Bitfinex: 5 significant digits).
-3. Validate training defaults (sequential experiments: reward/clock fixed,
-   level step, LSTM size, episodes) on market data.
-4. Paper trading as a subscriber of the collector.
+1. Long training on Bitfinex: 30,000 episodes (≈10 min each), sell, with and
+   without exponential smoothing (window 10) — is it "too little training"?
+2. Algorithm option: Double DQN or QR-DQN (sb3-contrib) vs DQN on the same
+   setup — is it DQN overestimation of passive actions?
+3. Several seeds for whatever looks promising; smoothing default from a
+   multi-seed comparison on the noisy synthetic market.
+4. Optional: in-sample evaluation in the app (evaluate on the training period
+   too, as a second episode set in the replay).
+5. Then the live collector (ccxt Bitfinex), trade backfill, tick rounding,
+   paper trading (see `docs/DESIGN_MARKET_DATA.md`).
 
 ## How to run
 
@@ -167,6 +169,45 @@ Never delete run folders by pattern in the project's `runs/`.
   digits).
 
 ## Log
+
+### 2026-12-02 — Episode navigation in the replay
+
+- Replay shows one episode at a time; user asked why. Added a navigation bar:
+  ◀ Previous / episode number of N (+ original episode #) / Next ▶ (⌘← ⌘→)
+  and an order: time, agent worst/best first, agent vs best fixed strategy
+  worst/best first (evaluation), worst/best first (training).
+  `ReplayView.set_episodes(episodes, index, kind, best, note, source)`;
+  `EvaluationView.episodeRequested` now emits the episode index; main window
+  `_replay_evaluation` / `_replay_training`.
+- Verified offscreen (sorting order, typing a number, buttons). 55 tests pass.
+
+### 2026-12-02 — Bitfinex study with "window" features (sim v3)
+
+- Same 4 runs, current defaults (window, mps, batch 128 / every 4 steps,
+  3000 episodes): 55 s training per run (was 174 s).
+- Agent vs best fixed strategy (test, bps): A −0.53 n.s., B −1.08 sig., C buy
+  −0.51 sig., D −0.82 sig.; in-sample all significantly worse; 48–74% left
+  to the final market order; training curves flat. No improvement over v1/v2
+  on real data, although "window" fixed the synthetic oscillating market.
+- Reading: on real data the predictable part over a 100 s horizon is small
+  against the noise; the synthetic oscillation already needed ~10,000
+  episodes with a clean signal, 3,000 is far too few here. The agents also
+  keep leaning passive while the best fixed strategy is 2 bps aggressive
+  (possible DQN overestimation of rarely successful passive actions).
+- Candidates: much longer training (30–100k episodes, now 10–30 min), several
+  seeds, smoothing, Double DQN / QR-DQN (sb3-contrib), lower-variance reward.
+
+### 2026-12-02 — "Agent's view" in the episode replay
+
+- Replay: new panel next to "Remaining inventory": the book features the
+  agent received at the step selected in the step table (computed with the
+  run's `features` / `smoothing` / lookback / book levels via
+  `features.book_features`; runs with sim_version < 3 shown as "state"), best
+  ask/bid bold, deeper levels faint, plus the order price of that step in the
+  same units (bps from the current best ask). `ReplayView.set_config(run
+  config)` is called by `show_job` / `open_run`.
+- Verified offscreen on a Bitfinex run (exponential 10): with smoothing the
+  current best ask is not exactly 0 (the agent sees the smoothed value).
 
 ### 2026-12-02 — Feature representations and filters (sim v3)
 

@@ -50,7 +50,7 @@ class _SortableItem(QTableWidgetItem):
 
 
 class EvaluationView(QWidget):
-    episodeRequested = Signal(dict)  # {strategy: record} of one episode
+    episodeRequested = Signal(int)  # index of the episode in the evaluation
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -266,4 +266,4 @@ class EvaluationView(QWidget):
         if self.result is None:
             return
         index = self.episodes.item(row, 0).data(Qt.ItemDataRole.UserRole)
-        self.episodeRequested.emit({name: recs[index] for name, recs in self.result["records"].items()})
+        self.episodeRequested.emit(index)
