@@ -28,240 +28,192 @@ The same citation is provided in [`CITATION.cff`](CITATION.cff), so GitHub shows
 
 ## Requirements
 
-- **Python**: 3.10 or higher (tested with Python 3.13.7)
-- **Gymnasium**: 1.0.0 or higher (migrated from OpenAI Gym)
+- **Python** 3.10 or higher (developed and tested with Python 3.15)
+- macOS is the main development platform (the desktop app uses Qt and runs elsewhere too; the Tardis key lookup uses the macOS Keychain, with an environment variable as alternative)
 
 ## Installation
 
 ```bash
+python3 -m venv venv
+source venv/bin/activate          # Windows: venv\Scripts\activate
 pip install -r requirements.txt
 ```
 
-## Desktop App (backtesting)
+Main dependencies: `stable-baselines3` (PyTorch), `gymnasium`, `PySide6` + `pyqtgraph` (desktop app),
+`ccxt` (exchange access), `pyarrow` (market data storage), `psutil`, `numpy`, `pandas`.
+
+TensorFlow/Keras are only needed for the legacy Keras agents (`agent_dqn.py`, `agent_keras_rl.py`)
+and are optional, because TensorFlow has no wheels for the newest Python versions yet:
+
+```bash
+pip install -e ".[keras]"
+```
+
+## Desktop app
 
 ```bash
 source venv/bin/activate
 python -m ctc_app
 ```
 
-1. **Data** tab: pick a folder of order book event files (`.tsv`) and tick which
-   files to train on and which to test on (keep them separate).
-2. **Settings** tab: environment (side, inventory, horizon, decision interval,
-   price levels, fill model), training (episodes, DQN hyperparameters) and
-   evaluation (episodes, baselines). Hover any setting for an explanation.
-3. **▶ Train + Evaluate**: trains in a background process with live charts,
-   then runs the agent and all baselines on the same test episodes.
-4. **Evaluation** tab: verdict (agent vs the best baseline, with 95% confidence
-   interval), per-strategy table, and every episode. Double-click an episode
-   to see it in **Episode replay**: the book, every order, every fill.
-5. **Runs** tab: every run is saved under `runs/` (settings, training
-   episodes, evaluation, model) and can be reopened or re-evaluated.
+The app trains an execution agent and shows, as transparently as possible, whether it beats simple strategies.
 
-Execution quality is the average fill price minus the mid price at the
-episode start (for sells; reversed for buys), in $ per BTC. Higher is better.
+1. **Data** tab — choose the **data source**:
+   - **Market data** (recommended): venue and pair from `data/market` (see [Market data](#market-data)),
+     the available periods, and the **training and test periods** (UTC). *Suggest split* uses the
+     first 70 % for training and the last 30 % for testing, so the agent is tested on later, unseen data.
+     The book is replayed and sampled (default every 1000 ms, 50 levels); the first use of a period
+     builds a cache (~7 s per day of data), later runs load instantly.
+   - **Order book files** (`.tsv`, the original 2018 data in `data/events`): tick files for training and testing.
+2. **Settings** tab — every setting has a tooltip. The most important ones:
+   - *Environment*: side (buy/sell), inventory, horizon, decision interval, **price levels**
+     (in basis points of the price; **negative = passive** — sell above the ask / buy below the bid,
+     **positive = aggressive** — towards the other side of the book), fill model, **market impact**, reward.
+   - *Training*: **Model** — *New model* or continue a saved one. Saved models are marked
+     ✔ fits the settings / ⚠ trained with different settings / ✖ does not fit; the toolbar always shows
+     what the next training does. Then episodes and the DQN hyperparameters.
+   - *Evaluation*: number of episodes and the fixed-level baselines
+     (default −10, −5, −2, 0, +2, +5 levels: passive and aggressive variants).
+3. **▶ Train + Evaluate** (or *Train only* / *Evaluate baselines*). Jobs run in background processes and
+   are queued when one is already running.
+4. **Jobs** panel (bottom; *View → Jobs panel*, ⌘J): queued, running and finished jobs with progress,
+   CPU and memory; *Stop* (after the current episode, saves the model), *Force stop*, reorder the queue,
+   "run at most N at once". Jobs left running by a crashed session are detected on start.
+5. **Training** tab: execution quality per episode (click a dot to replay it), the reward the agent
+   optimizes, exploration ε and loss, and the price levels it chooses.
+6. **Evaluation** tab: a plain-language **verdict** — does the agent beat the *best* baseline? — with
+   95 % confidence intervals, a table per strategy (quality in $/BTC and bps, share left to the final
+   market order, …), the distribution of per-episode differences, and every episode (double-click to replay).
+7. **Episode replay**: the recorded book (bid/ask band), every limit order, every fill, the final market
+   order, remaining inventory and a step table — optionally all strategies on the same episode.
+8. **Runs** tab: every run is saved under `runs/` (settings, every training episode, evaluation, model)
+   and can be reopened, its settings reused, or its model evaluated on other data.
 
-Tests: `python -m pytest ctc_app/tests`. Development notes and current status:
-[`docs/HANDOVER.md`](docs/HANDOVER.md).
+### How results are measured
 
-## Running the Agent
+- **Execution quality**: average fill price minus the mid price at the episode start (sells; reversed for
+  buys), in $ per BTC and in bps. Higher is better. A market order typically pays half the spread plus
+  the price impact of walking the book.
+- All strategies run on the **same** randomly drawn test episodes and are compared **pairwise**.
+- Episodes are rolling windows that overlap in time, so neighbouring episodes are correlated. Confidence
+  intervals account for this (kernel estimator over start times; degrees of freedom = independent time
+  windows). The verdict states how many independent windows the result rests on.
+- Beating the market order is easy (it pays the spread); the agent has to beat the **best baseline**.
 
-### 1. Activate the Virtual Environment
+### Simulator assumptions (shown in the app)
+
+- **Realistic fill model** (default): an order fills at book prices only in the state it is placed;
+  while resting it fills at its limit price when the other side reaches it.
+- **Market impact** (default *episode*): liquidity taken by our own fills stays used up for the rest of the
+  episode (a level counts again only with recorded volume beyond what we took). *step* forgets it at every
+  decision, *none* turns market impact off.
+- **Reward** (default *shortfall*): every fill earns (price − arrival mid) × quantity / inventory, so an
+  episode's rewards add up to its execution quality.
+- Decisions follow the episode clock (the book as it was at each decision time); limit prices are relative
+  to the best price of the order's own side (ask for sells, bid for buys).
+- The recorded book cannot react to our orders and there is no queue position (yet), so live results
+  will be worse than backtests. Paper trading is planned to measure the difference.
+
+## Market data
+
+Collected or imported data lives in `data/market/` (git-ignored), one Parquet file per venue, pair, kind
+and hour, in a format compatible with Tardis.dev's normalized CSV:
+
+```
+data/market/<venue>/<PAIR>/book/<YYYY-MM-DD>/<HH>.parquet     L2 book events (new absolute size per level)
+data/market/<venue>/<PAIR>/trades/<YYYY-MM-DD>/<HH>.parquet   trades
+data/market/<venue>/<PAIR>/cache/…                            resampled replays (built on demand)
+```
+
+### Import history from Tardis.dev
+
+Exchanges only provide trade history, not order book history, so historical books come from
+[Tardis.dev](https://tardis.dev) (paid; the first day of each month is free). Store the API key in the
+macOS Keychain (or set `TARDIS_API_KEY`), never in a file:
 
 ```bash
-# On macOS/Linux:
-source venv/bin/activate
-
-# On Windows:
-venv\Scripts\activate
+security add-generic-password -U -a tardis -s ctc-executioner -w '<your Tardis API key>'
+python -m ctc_app.market.tardis --venue bitfinex --symbol BTC/USD --tardis-symbol BTCUSD \
+    --from 2026-11-01 --to 2026-11-10
 ```
 
-You should see `(venv)` in your terminal prompt.
+The import streams and is resumable (finished days are skipped). One Bitfinex BTC/USD day is about
+11 M book events and 75 MB on disk, imported in a few seconds.
 
-### 2. Verify Dependencies
+Live collection (Bitfinex/Kraken via `ccxt`), trade backfill and paper trading are designed in
+[`docs/DESIGN_MARKET_DATA.md`](docs/DESIGN_MARKET_DATA.md) and not implemented yet.
 
-Make sure all dependencies are installed:
+## Tests
 
 ```bash
-pip install -r requirements.txt
+python -m pytest ctc_app/tests
 ```
 
-Key dependencies:
-- `stable-baselines3>=2.0.0`
-- `gymnasium>=1.0.0`
-- `tensorflow>=2.15.0`
-- `keras>=3.0.0`
-- `numpy>=1.24.0`
-- `pandas>=2.0.0`
+Covers inventory accounting, fill and market impact models, buy/sell symmetry, price level semantics,
+the episode clock, the reward, the statistics, the job queue, model compatibility checks and the market
+data replay (against an independent rebuild of the book).
 
-### 3. Run the Agent
+## Project structure
 
-#### Option A: Run the Stable-Baselines3 Agent (Recommended)
+```
+ctc_app/                 desktop app and backtesting engine
+  core/                  config, datasets, episodes & baselines, training/evaluation engine,
+                         statistics, runs, job queue/worker, model compatibility
+  market/                market data storage, Tardis import, streaming replay, array-backed order book
+  ui/                    PySide6 + pyqtgraph user interface
+  tests/                 pytest suite
+ctc_executioner/         order book, match engine, actions (the original framework)
+gym_ctc_executioner/     the Gymnasium execution environment
+data/events/             the original 2018 order book files
+docs/                    thesis report, design notes and HANDOVER.md (current status for developers)
+agent_*.py               original scripts (see below)
+```
+
+## Original scripts
+
+The scripts from the original project still run (some need the `keras` extra):
 
 ```bash
-python agent_sb3.py
+python agent_sb3.py          # Stable-Baselines3 DQN on data/events/ob-train.tsv (artificial book as fallback)
+python agent_dqn.py          # Keras DQN (needs the keras extra)
+python orderbook_ui.py       # interactive viewer for a .tsv order book (← / → to step through time)
+python test_basic.py         # basic environment checks
 ```
 
-This will:
-- Create an artificial orderbook for testing
-- Train a DQN model for 100,000 steps
-- Save the model to `models/dqn_ctc_executioner_sb3.zip`
-- Test the model for 10 episodes
-- Display action plots if configured
-
-#### Option B: Run the Custom DQN Agent
-
-```bash
-python agent_dqn.py
-```
-
-**Note:** This requires data files. Make sure `data/events/ob-1.tsv` exists or modify the file path in the script.
-
-#### Option C: Run Tests
-
-```bash
-python test_basic.py
-```
-
-This runs basic functionality tests to verify the environment works.
-
-### 4. Visualize Orderbook Data
-
-An interactive orderbook viewer is available to explore orderbook states:
-
-```bash
-# Load from default location (data/events/ob-train.tsv)
-python orderbook_ui.py
-
-# Load from a specific file
-python orderbook_ui.py data/events/ob-test.tsv
-```
-
-**Features:**
-- **Exchange-style UI**: Dark theme with color-coded bids (green) and asks (red)
-- **Interactive navigation**: Use the slider or arrow keys (←/→) to traverse through timestamps
-- **Real-time display**: Shows best bid/ask, spread, mid price, and cumulative depth
-- **Best levels highlighted**: Top of book prices are highlighted for easy identification
-
-The UI displays up to 20 levels on each side and updates in real-time as you navigate through different timestamps, allowing you to see how the orderbook evolves over time.
-
-## Configuration
-
-### Modify Training Parameters
-
-Edit `agent_sb3.py` to change:
-
-```python
-nrTrain = 100000    # Number of training steps
-nrTest = 10         # Number of test episodes
-model_name = "dqn_ctc_executioner_sb3"  # Model save name
-```
-
-### Use Real Data
-
-Replace the artificial orderbook with real data:
-
-```python
-# Instead of:
-orderbook.createArtificial(config)
-
-# Use:
-orderbook.loadFromEvents('data/events/ob-train.tsv')
-```
-
-### Adjust Model Architecture
-
-The LSTM feature extractor can be modified in the `LSTMFeatureExtractor` class:
-
-```python
-class LSTMFeatureExtractor(nn.Module):
-    def __init__(self, observation_space, features_dim=512):
-        # Change features_dim to adjust LSTM hidden size
-        ...
-```
-
-## Model Management
-
-### Load a Saved Model
-
-Models are automatically saved after training. To load an existing model:
-
-```python
-model = load_sb3_model("dqn_ctc_executioner_sb3", env)
-```
-
-### Model Location
-
-Models are saved in the `models/` directory:
-- `models/dqn_ctc_executioner_sb3.zip` - Full model (policy + replay buffer)
-
-## Troubleshooting
-
-### Issue: "ModuleNotFoundError: No module named 'stable_baselines3'"
-
-**Solution:**
-```bash
-pip install stable-baselines3
-```
-
-### Issue: "AttributeError: 'OrderEnforcing' object has no attribute 'setOrderbook'"
-
-**Solution:** The environment is wrapped. Use `env.unwrapped`:
-```python
-unwrapped_env = env.unwrapped if hasattr(env, 'unwrapped') else env
-unwrapped_env.setOrderbook(orderbook)
-```
-
-### Issue: "FileNotFoundError: data/events/ob-1.tsv"
-
-**Solution:** Either:
-1. Use artificial data (already configured in `agent_sb3.py`)
-2. Download/place data files in `data/events/`
-3. Modify the file path in the script
-
-### Issue: Training is slow
-
-**Solution:** 
-- Reduce `nrTrain` for testing
-- Use GPU if available (Stable-Baselines3 will automatically use it if PyTorch CUDA is installed)
-- Reduce `buffer_size` in model creation
-
-## Deactivate Virtual Environment
-
-When done:
-
-```bash
-deactivate
-```
-
-## Documentation
-
-Comprehensive documentation and concepts explained in the [academic report](https://github.com/backender/ctc-executioner/blob/master/docs/report.pdf)
-
-For hands-on documentation and examples see [Wiki](https://github.com/backender/ctc-executioner/wiki)
-
-## Usage
-
-Load orderbooks
-
-```python
-orderbook = Orderbook()
-orderbook.loadFromEvents('data/example-ob-train.tsv')
-orderbook.summary()
-orderbook.plot(show_bidask=True)
-
-orderbook_test = Orderbook()
-orderbook_test.loadFromEvents('data/example-ob-test.tsv')
-orderbook_test.summary()
-```
-
-Create and configure environments
+`agent_sb3.py` trains for `nrTrain` steps (100 by default, edit the script), saves the model to
+`models/dqn_ctc_executioner_sb3.zip` and tests it for 10 episodes. Using the environment directly:
 
 ```python
 import gymnasium as gym
 import gym_ctc_executioner
-env = gym.make("ctc-executioner-v0")
-env.setOrderbook(orderbook)
+from ctc_executioner.orderbook import Orderbook
 
-env_test = gym.make("ctc-executioner-v0")
-env_test.setOrderbook(orderbook_test)
+orderbook = Orderbook()
+orderbook.loadFromEvents("data/events/ob-train.tsv")
+orderbook.summary()
+
+env = gym.make("ctc-executioner-v0")
+env.unwrapped.setOrderbook(orderbook)
+obs, info = env.reset()
 ```
+
+## Troubleshooting
+
+- **The app crashes on start with a Qt error**: make sure the venv is active and `pip install -r
+  requirements.txt` ran (PySide6, pyqtgraph).
+- **"Model does not fit the settings"**: the chosen model was trained with a different number of price
+  levels, lookback, book levels or LSTM size. Choose *New model* in Settings → Training → Model, or load
+  the model's run settings (Runs → Use settings).
+- **A job seems stuck**: *Stop* waits for the current episode; *Force stop* in the Jobs panel ends it
+  immediately.
+- **Training is slow**: a smaller LSTM (e.g. 128 units), a longer decision interval and fewer price levels
+  speed it up; 1 s decisions make episodes about 10× longer than 10 s.
+- **`AttributeError: 'OrderEnforcing' object has no attribute 'setOrderbook'`** (scripts): use
+  `env.unwrapped.setOrderbook(orderbook)`.
+
+## Documentation
+
+- Concepts and background: the [academic report](https://github.com/backender/ctc-executioner/blob/master/docs/report.pdf)
+  and the [Wiki](https://github.com/backender/ctc-executioner/wiki)
+- Current status, decisions and next steps for developers: [`docs/HANDOVER.md`](docs/HANDOVER.md)
+- Market data, live collection and trading design: [`docs/DESIGN_MARKET_DATA.md`](docs/DESIGN_MARKET_DATA.md)

@@ -1,101 +1,136 @@
 # Handover log
 
 Read this first when picking up work. Update it after every significant step
-(newest entry at the top of "Log").
+(newest entry at the top of "Log"). Last full update: 2026-12-01.
 
 ## Goal
 
-Turn ctc-executioner into a desktop trading app:
+Turn ctc-executioner into a desktop trading app that makes it obvious whether
+the execution agent works:
 
-1. **Milestone 1 (in progress): historical backtesting.** Select order book
-   files in a folder, edit all settings in the UI, train and evaluate with
-   live charts, replay every episode's orders and fills, compare against
-   baselines, save every run. The app must make it obvious whether the
-   algorithm works.
-2. Later: live exchange feed and paper trading (keep data source and broker
-   pluggable), then production data and trading.
+1. **Milestone 1 — historical backtesting: done.** Desktop app (PySide6 +
+   pyqtgraph) with settings in the UI, train/evaluate in background jobs,
+   transparent evaluation and episode replay, saved runs.
+2. **Milestone 2 — current market data: in progress.** Bitfinex BTC/USD
+   history imported from Tardis (1–10 Nov 2026) and usable in the app. Next:
+   live collector, trade backfill.
+3. Later: paper trading on the live feed (while recording), tiny live orders,
+   live trading with risk limits. Design: `docs/DESIGN_MARKET_DATA.md`.
 
-Decisions (made by the user): UI = **PySide6 + pyqtgraph**; milestone 1 =
-historical backtesting with a pluggable interface for paper trading.
+User decisions so far: PySide6 + pyqtgraph; ccxt behind own interfaces;
+Bitfinex (preferred) and Kraken; price levels in bps; conservative market
+impact with a switch; history via Tardis; data inside the project.
+
+## Status at a glance
+
+- Branch `ui` (master merged in, incl. the citation commit). All code is
+  committed; only README.md and this file were updated afterwards
+  (uncommitted at the end of the 2026-12-01 session).
+- 42 tests pass (`python -m pytest ctc_app/tests`, ~15 s).
+- README is up to date (app, market data, simulator assumptions, tests).
+- Imported data: `data/market/bitfinex/BTC-USD` (book + trades,
+  2026-11-01..10, 751 MB). Tardis trial key in the macOS Keychain (service
+  `ctc-executioner`, account `tardis`); the trial covers 2026-11-01..10 only.
+- The agent does **not** beat the best simple baseline yet. On Bitfinex
+  (8–10 Nov, 100 s horizon, 1 BTC) the best fixed strategy is 2 bps
+  aggressive (sell −2.31 / buy −1.90 bps vs market −3.27 / −3.07). Longer
+  training runs with the fixed reward/clock/impact have not been done; the
+  default training hyperparameters are still unvalidated (round-2
+  experiments were stopped by the user because they used ~10 GB / 15 cores;
+  run them sequentially).
+
+## Next steps (suggested order)
+
+1. Live collector (`python -m ctc_app.collect`, ccxt Bitfinex WS: L2 book
+   diffs + trades + optional raw L3 `prec R0`, periodic snapshots, hourly
+   Parquet in the same schema, `status.json`, local event publishing for
+   paper trading). See design doc.
+2. Trade backfill from exchange REST; tick rounding of limit prices
+   (Bitfinex: 5 significant digits).
+3. Validate training defaults (sequential experiments: reward/clock fixed,
+   level step, LSTM size, episodes) on market data.
+4. Paper trading as a subscriber of the collector.
 
 ## How to run
 
 ```bash
 source venv/bin/activate            # Python 3.15 venv; TensorFlow is optional ([keras] extra)
 python -m ctc_app                   # desktop app
-python -m pytest ctc_app/tests      # engine tests (15, ~2 s)
+python -m pytest ctc_app/tests      # tests
+python -m ctc_app.market.tardis --from 2026-11-01 --to 2026-11-10   # Tardis import (resumable)
 python agent_sb3.py                 # legacy script, still works
 ```
 
-The order book cache lives in `/tmp/ctc-executioner` (diskcache). Runs are
-saved under `runs/` (git-ignored).
+Caches: legacy `.tsv` books in `/tmp/ctc-executioner` (diskcache); market
+replays in `data/market/<venue>/<PAIR>/cache/`. Runs in `runs/` (git-ignored).
 
 ## Architecture
 
 ```
 ctc_app/
   core/                 headless engine, no Qt imports
-    config.py           RunConfig (data/env/train/eval); every field has a help text for the UI
-    datasets.py         scan folder, load books (per-process cache), sample episode starts
-    episodes.py         env factory, policies (agent + baselines), episode records, EpisodeRecorder
-    engine.py           train() and evaluate(); progress via emit(event dict)
-    stats.py            summaries, paired comparisons with 95% CI and win rate
-    runs.py             run folders: config.json, train_episodes.jsonl, eval.json, model.zip, log.txt
-    worker.py           Job: runs train/evaluate in a spawned process, events via queue, cooperative stop,
-                        writes runs/<run>/job.json (pid) while running
-    jobs.py             JobManager: queue, max parallel, stop / force stop, orphan detection (job.json + psutil)
-  ui/                   PySide6 + pyqtgraph
-    app.py              entry point (chdir to project root); ctc_app/__main__.py calls it
-    main_window.py      toolbar (Train+Evaluate / Train / Evaluate baselines / Stop), job polling, wiring
-    data_panel.py       folder + file table with Train/Test checkboxes, background stats loading
-    settings_panel.py   form generated from the config dataclasses (help text = tooltip), presets
-    training_view.py    live charts: quality per episode (click → replay), env return, ε + loss, levels chosen
-    evaluation_view.py  verdict vs best baseline, summary table, CI bar chart, diff histogram, episode table
-    replay_view.py      book spread band, limit orders per step, fills, inventory, step table
-    runs_view.py        saved runs: open, use settings, evaluate model, show in Finder
-    jobs_panel.py       bottom dock: queued/running/finished/orphaned jobs, progress, CPU, memory, controls
-    common.py           strategy colours (Okabe-Ito), formatting, plot styling
-  tests/test_core.py    inventory exactness, fill model, level semantics, pairing, stats, book replay
-ctc_executioner/agent_utils/sb3_policy.py   LSTM Q-network shared by app and agent_sb3.py
+    config.py           RunConfig (data/env/train/eval), help text per field; DataConfig.source files|market,
+                        train_keys()/test_keys(); upgrade_defaults() for restored app settings
+    datasets.py         .tsv books and market keys "market:venue|symbol|start|end|ms|depth" → load_book,
+                        episode start sampling (valid windows only for market data), display_name
+    episodes.py         env factory (make_env), baselines (FixedLevelPolicy, RandomPolicy, market now),
+                        plain-words strategy names, episode records, EpisodeRecorder
+    engine.py           train() / evaluate(), events via emit()
+    stats.py            summaries, paired comparisons, overlap-aware 95% CI (kernel over start times)
+    runs.py             run folders (config.json, train_episodes.jsonl, eval.json, model.zip, log.txt, job.json)
+    worker.py, jobs.py  job processes, queue (max parallel), stop/force stop, orphan detection
+    compat.py           can a saved model be used with the current settings (errors/warnings)
+  market/
+    storage.py          data/market layout + Tardis-compatible Parquet schema (book, trades)
+    tardis.py           streamed, resumable Tardis import
+    replay.py           streaming replay → memory-mapped resampled top-N arrays + validity mask + trades
+    book.py             ArrayOrderbook: env/MatchEngine/feature interface over the replay cache
+    secrets.py          API keys from env vars or the macOS Keychain
+  ui/                   main_window, data_panel (+ market_page), settings_panel (model chooser),
+                        training/evaluation/replay/runs views, jobs_panel, common
+  tests/                test_core (simulator, stats, impact, clock, buy/sell), test_jobs, test_market
+ctc_executioner/        Orderbook (array-free legacy book), MatchEngine (fill models, impact), Action
+gym_ctc_executioner/    ExecutionEnv: priceAnchor, levelUnit, rewardMode, fillModel, marketImpact,
+                        episode clock; legacy defaults keep the original behaviour for old scripts
 ```
 
-Episode record = plain dict (see `episodes.build_record`): start index,
-mid/bid/ask at start, every step (t, inventory, level, order type, price,
-index range, fills, reward), quantity executed, average price, `quality`
-(price improvement over the mid at the start, $/BTC, positive = better),
-`quality_bps`, `env_return` (what the RL agent optimizes).
-
-Evaluation runs every strategy on the **same** episodes (seeded), and
-compares them pairwise against "market order now" and the agent against the
-**best baseline**.
+Episode record = plain dict (`episodes.build_record`): start index/time,
+bid/ask/mid/anchor at start, every step (t, inventory, level, order type,
+price, index range, fills with timestamps, reward), quantity executed, average
+price, `quality` ($/BTC vs arrival mid, + = better), `quality_bps`,
+`env_return`.
 
 ## Simulator facts that matter for judging results
 
-- **Price levels:** positive = more aggressive on both sides, anchored on
-  the order's own side of the book: a sell at level L is placed at best ask −
-  L × $0.10, a buy at best bid + L × $0.10, and the RL reference price is the
-  ask (sell) / bid (buy). This is `ExecutionEnv(priceAnchor=ANCHOR_OWN_SIDE)`,
-  which the app always uses. The legacy default `ANCHOR_ASK` anchors buys on
-  the ask too (`OrderbookState.getPriceAtLevel`), so a buy at level 0 pays
-  the ask and buys can never rest passively; legacy scripts keep it.
-  Baselines are named by price ("Limit at ask −1.00", "Limit at bid +1.00").
-- **Spread:** the test data's average spread is $11.69, so the default level
-  range (±50 = ±$5) never lets a limit order cross the spread; only the final
-  market order takes liquidity. Raise "Highest level" above ~120 to allow
-  crossing. The default is unchanged so far (open decision).
-
-- Fill model is a setting (`EnvConfig.fill_model`). **realistic** (app
-  default): fills at book prices only in the state the order is placed;
-  resting orders fill at their limit price; liquidity used is not reused
-  within a step. **original**: legacy behaviour, overstates passive
-  strategies by $2.5–5/BTC on ob-test (measured on 300 episodes).
-- Liquidity can still be reused across steps (each step is a new matching
-  period) and there is no queue position model. Results remain optimistic.
-- Beating "market order now" proves little: random levels beat it by
-  ~$5.9/BTC because a market order pays the spread. Compare with the best
-  baseline.
-- Trade timestamps in the event files lag book events by exactly 3600 s
-  (`Orderbook.TRADE_TS_OFFSET`). Intentional, not a bug.
+- **Price levels** (app: `level_unit = bps`, `ANCHOR_OWN_SIDE`): relative to
+  the best price of the order's own side; one level = 1 bps of that price.
+  **Negative = passive** (sell above the ask, buy below the bid), **positive
+  = aggressive**. Strategy names are in words ("Sell 10 bps above ask, then
+  market (passive)"); level numbers in settings/charts/step table carry
+  "passive"/"aggr.". Legacy scripts keep `ANCHOR_ASK` + $0.10 levels.
+- **Default ranges for today's market** (Bitfinex Nov 2026: spread 0.8 bps,
+  100 s mid move median 3 / p90 11 bps, 0.3 BTC in the top 10 bid levels):
+  levels −10..+10 (21 actions); baselines −10, −5, −2, 0, +2, +5. Passive
+  beyond ~5 bps leaves >90% to the final market order at a 100 s horizon.
+- **Fill model** `realistic` (default): book prices only in the state the
+  order is placed; resting orders fill at their limit price. `original`
+  overstates passive strategies (2018 data: by $2.5–5/BTC).
+- **Market impact** `episode` (default): liquidity we took stays used for
+  the rest of the episode (also for the final market order); `step`
+  (per decision) and `none` (no impact) are switches. On Bitfinex the best
+  baseline's edge over the market order: 1.23 (none) → 1.13 (step) → 0.96
+  bps (episode).
+- **Reward** `shortfall` (default): rewards sum to execution quality. The
+  original reward double-counted early fills and taught the agent to wait.
+- **Episode clock:** decisions use the book as of start + elapsed time;
+  matching runs until the next decision.
+- No queue position model yet (L3 data from Bitfinex would allow one); the
+  recorded book cannot react to our orders. Backtests stay optimistic.
+- Statistics: overlapping episodes → kernel CI over start times; df =
+  independent windows (capped at the episode count). Compare with the
+  **best** baseline, not the market order.
+- Legacy 2018 `.tsv` files: trade timestamps lag book events by exactly
+  3600 s (`Orderbook.TRADE_TS_OFFSET`), intentional.
 
 ## Testing the UI without touching the user's data
 
@@ -110,25 +145,37 @@ CTC_APP_SETTINGS=/tmp/x/settings.ini CTC_APP_RUNS=/tmp/x/runs QT_QPA_PLATFORM=of
 (`QSettings.setDefaultFormat` does NOT redirect `QSettings(org, app)`.)
 Never delete run folders by pattern in the project's `runs/`.
 
-## Open ideas (discussed, not started)
+## Open ideas / known issues
 
-- **Model compatibility.** A model only fits the "environment" settings it
-  was trained with: lookback / book levels / levels / LSTM size fix its
-  shapes (mismatch = load error); same-size but different level range,
-  side, inventory, horizon, interval, anchor, fill model, reward or
-  simulator version run silently with wrong meaning. Market data is free to
-  change (that is what evaluation tests). Proposal: model card (interface
-  settings + simulator version) saved with each model, checked before
-  evaluate / continue-training; "Continue from model" currently checks
-  nothing. Runs tab → Evaluate model is safe (uses the run's own settings).
-- **More general agent interface** (user decided 2026-12-01 to keep the
-  current one for now): inventory as a fraction, actions in bps of price
-  instead of $0.10 levels (2018 prices ~$10k vs today); time left stays in
-  seconds per the user.
+- **Model compatibility:** implemented as a check (`core/compat.py`, model
+  chooser ✔/⚠/✖). Missing: a simulator version stamp in saved runs, so
+  models trained before a simulator change are flagged (today: only via
+  missing config keys mapped to legacy defaults).
+- **More general agent interface:** bps actions are done. Inventory as a
+  fraction of the order was discussed; the user decided to keep the current
+  interface for now (time left stays in seconds).
 - **Single "Evaluate…" dialog** replacing "Evaluate baselines": choose
-  baselines only or a run's model, data from the panels, env from the model.
+  baselines only or a run's model; data from the panels, env from the model.
+- **Main numbers in $/BTC:** verdict and table lead with $/BTC; bps would
+  read better on today's prices (bps column and replay header have it).
+- **Gymnasium checker warnings** on `env.reset()` (observation float64 vs
+  declared float32, values outside the declared Box bounds): pre-existing,
+  harmless for training, worth fixing in `ExecutionEnv`.
+- `Action.getQtyNotExecuted` / `isFilled` still have the double-count bug for
+  the legacy scripts; the env no longer uses them.
+- Limit prices are not rounded to the venue tick (Bitfinex: 5 significant
+  digits).
 
 ## Log
+
+### 2026-12-01 — Citation (on master)
+
+- master has commit `c090c38 Citation`: `CITATION.cff` (software entry +
+  `preferred-citation` = the 2018 TU Delft Master's thesis; validated with
+  cffconvert against CFF 1.2.0) and a README "Academic Citation Notice" with
+  BibTeX. Not yet in `ui` (merge master into ui, or it arrives when ui is
+  merged). The BibTeX `url` is still `https://tudelft.nl` until the user
+  provides the thesis repository link.
 
 ### 2026-12-01 — Strategy names in words, passive baselines by default
 
