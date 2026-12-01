@@ -168,6 +168,109 @@ Never delete run folders by pattern in the project's `runs/`.
 
 ## Log
 
+### 2026-12-02 — Sanity test: the agent cannot see price movement
+
+- Synthetic books (`Orderbook.createArtificial`, 0.1 BTC per $0.10 level,
+  $10k): 3 h train, 1 h later for test, defaults (mps, 3000 episodes, ~20 s).
+  - **Rising** (+5 bps / 100 s, optimum fixed and state-independent): agent
+    learns it (level −6, = best fixed +4.21 bps test, +4.38 train). The DQN,
+    reward and simulator machinery works.
+  - **Oscillating** (±10 bps, 400 s cycle, optimum depends on the phase):
+    agent fails (−3.56 vs market −0.50; always level −1), also with 10,000
+    episodes (−3.56, training curve falls).
+  - Same oscillating test with prices of the whole lookback window relative
+    to the **current** best ask (scratch monkeypatch, not in the app): 3000
+    episodes still weak but state-dependent; **10,000 episodes +0.44 bps, best
+    of all strategies** (+0.94 ±1.25 vs best fixed, n.s.), training curve
+    rising.
+- **Diagnosis:** `getBidAskFeatures` normalises every state by its *own*
+  best ask, which removes all price movement between states from the
+  observation. The agent can only learn state-independent policies. Explains
+  the real-data results (collapse to one level).
+- User's plan (next): selectable feature representations and filters
+  (smoothing) in the pipeline raw data → book → features. The first new
+  representation should be "window-relative" (all states vs the current best
+  ask). Any feature change = new SIM_VERSION and part of the locked model
+  settings.
+
+### 2026-12-02 — Study after the input fix; faster training on the M5 Max
+
+- Same 20-min study with bps features (sim v2): still no learning. Test vs
+  best baseline: A −0.60 (sig.), B −0.27 (n.s.), C buy −0.98 (sig.), D −1.08
+  (sig.); in-sample all significantly worse; agents drift to passive levels
+  (29–95% left to the final market order); training curves flat. → The
+  problem is the learning setup (reward noise vs ~1 bps action effects,
+  plain DQN overestimation, short training), not only the inputs.
+- Hardware: MacBook Pro M5 Max, 6 performance + 12 efficiency cores, 69 GB,
+  PyTorch MPS available (SB3 "auto" picks cpu; "mps" must be explicit).
+- Observations are float32 now (MPS has no float64).
+- Benchmark (Bitfinex, LSTM 128, steps/s while learning): cpu 4 threads 92,
+  6 threads 83, 1 thread 118; mps batch 32 191; mps batch 256 138; cpu 1
+  thread every 4 steps batch 32 381; **mps every 4 steps batch 128 390**
+  (4.2×, same 32 samples per env step as before).
+- New settings `TrainConfig.device` (default mps, falls back to cpu via
+  `engine.resolve_device`) and `cpu_threads` (default 1). New defaults:
+  batch 128, train_freq 4, LSTM 128, tau 1.0, target update 500,
+  exploration 0.3, learning starts 1000, lr 5e-4, 3000 episodes.
+  `upgrade_defaults()` replaces untouched old values in the restored app
+  settings (verified on a copy of the user's settings; custom values kept).
+- MPS training is not guaranteed bit-reproducible across runs with the same
+  seed (cpu is).
+
+### 2026-12-02 — Model brings its settings; simulator version 2 (bps price features)
+
+- User: save the config with the model and select it together with the
+  model; old models are not needed anymore.
+- `config.SIM_VERSION = 2` (1 = runs without `sim_version`). Saved in every
+  run's config.json; `compat.check_trained_config` refuses other versions
+  ("trained with an older simulator"). Bump it whenever observations or
+  action semantics change.
+- Settings → Training → Model: selecting a run's model loads that run's env
+  + train settings and **locks** `FIXED_BY_MODEL` (side, level unit/min/max/
+  step, lookback, book levels, LSTM units); "New model" unlocks. List
+  markers: ✖ only for real blockers (older simulator), else ✔; the
+  selection's status line still compares with the current (unlocked)
+  settings (⚠ when e.g. horizon differs).
+- Continuing training now applies the current training settings
+  (`engine.load_model(..., apply_training_settings=True)`: learning rate,
+  buffer, learning starts, batch, tau, gamma, train freq, gradient steps,
+  target update, exploration incl. the first step's ε). Replay buffer is
+  still not saved.
+- **Price features in bps** (sim v2): `getBidAskFeatures(price_unit="bps")`
+  in Orderbook and ArrayOrderbook, env `priceFeature`, app uses "bps":
+  (price / best ask − 1) × 1e4. Bitfinex: inputs now −2.9..+1.7 (std 1.5)
+  instead of 0.99922..1.00052 (std 0.00017).
+- Observation space declared as float64, unbounded: the Gymnasium checker
+  warnings are gone. Also fixed `setLookback`/`setBookSize`, which declared a
+  shape without the extra (t, i) row.
+- Tests: continuing applies settings, older simulator refused, bps features
+  equal between both books. 44 pass.
+
+### 2026-12-02 — Trading performance study (20 min budget)
+
+- 4 runs × 2,500 episodes (LSTM 128, tau 1, target update 500, exploration
+  0.3, learning starts 1000, lr 5e-4), Bitfinex train 1–7 Nov / test 8–10
+  Nov, eval 500 test + 300 train episodes. Script: scratch `study.py` (not in
+  repo). ~10.6 episodes/s after warm-up; 3 min per run.
+- Results (bps vs arrival mid; best baseline "2 bps aggressive"):
+  | run | test agent | vs best (test) | train vs best | test mkt share | policy |
+  |---|---|---|---|---|---|
+  | A sell seed 0 | −2.66 ±0.69 | −0.35 ±0.61 n.s. | −0.57 ±0.56 sig. worse | 16% | 81% level −6 |
+  | B sell seed 1 | −3.16 ±0.62 | −0.86 ±0.53 sig. worse | −1.08 sig. worse | 75% | 100% level −2 |
+  | C buy seed 0 | −2.11 ±0.46 | −0.15 ±0.43 n.s. | −0.24 n.s. | 9% | 64% level −2 |
+  | D sell step 2 | −3.35 ±0.75 | −1.05 ±0.67 sig. worse | −1.01 sig. worse | 98% | 100% level −8 |
+  No run beats the best baseline, not even in-sample; training quality does
+  not improve; policies collapse to (mostly) one fixed level; seeds differ a
+  lot → the agent is not learning a state-dependent policy.
+- **Likely main cause:** price features are `price / best ask` ≈ 1.0 ± 0.0002
+  (std 0.00017 on Bitfinex) → numerically invisible to the network. Fix
+  idea: express prices as bps from the best ask ((p / ask − 1) × 1e4) and
+  sizes on a stable scale. Other factors: reward noise from price drift
+  (≫ the ~1 bps differences between actions), short training.
+- Also found: continuing training ignores the current training settings
+  (learning rate etc. come from the saved model; verified); the replay buffer
+  is not saved (each continuation refills ~learning_starts steps).
+
 ### 2026-12-01 — Citation (on master)
 
 - master has commit `c090c38 Citation`: `CITATION.cff` (software entry +

@@ -52,12 +52,41 @@ def policy_kwargs(train_cfg):
     }
 
 
-def load_model(path, train_cfg, env=None):
-    return DQN.load(
-        path,
-        env=env,
-        custom_objects={"policy_class": DQNPolicy, "policy_kwargs": policy_kwargs(train_cfg)},
-    )
+def resolve_device(device, emit=lambda e: None):
+    """The requested device, or cpu if it is not available here."""
+    if device == "mps" and not torch.backends.mps.is_available():
+        emit({"type": "log", "message": "The Apple GPU (mps) is not available, training on the cpu."})
+        return "cpu"
+    return device
+
+
+def load_model(path, train_cfg, env=None, apply_training_settings=False):
+    """Loads a saved model. With apply_training_settings (continuing
+    training), the learning settings of train_cfg replace the saved ones;
+    the network itself (and its size) is what was saved."""
+    custom = {"policy_class": DQNPolicy, "policy_kwargs": policy_kwargs(train_cfg)}
+    if apply_training_settings:
+        t = train_cfg
+        custom.update(
+            learning_rate=t.learning_rate,
+            buffer_size=t.buffer_size,
+            learning_starts=t.learning_starts,
+            batch_size=t.batch_size,
+            tau=t.tau,
+            gamma=t.gamma,
+            train_freq=(t.train_freq, "step"),
+            gradient_steps=t.gradient_steps,
+            target_update_interval=t.target_update_interval,
+            exploration_fraction=t.exploration_fraction,
+            exploration_initial_eps=t.exploration_initial,
+            exploration_final_eps=t.exploration_final,
+        )
+    model = DQN.load(path, env=env, custom_objects=custom, device=resolve_device(train_cfg.device))
+    if apply_training_settings:
+        # Otherwise the first step still uses the saved value: SB3 updates
+        # the rate only after a step.
+        model.exploration_rate = train_cfg.exploration_initial
+    return model
 
 
 class _TrainProgress(BaseCallback):
@@ -101,6 +130,8 @@ def train(cfg, run, emit, should_stop=lambda: False):
     random.seed(t.seed)
     np.random.seed(t.seed)
     torch.manual_seed(t.seed)
+    torch.set_num_threads(t.cpu_threads)
+    device = resolve_device(t.device, emit)
     books = load_books(cfg.data.train_keys(), emit)
 
     env = make_env(cfg.env)
@@ -116,7 +147,7 @@ def train(cfg, run, emit, should_stop=lambda: False):
         for w in warnings:
             emit({"type": "log", "message": "Warning: " + w})
         emit({"type": "log", "message": "Continuing training from %s" % t.init_model})
-        model = load_model(t.init_model, t, env=vec_env)
+        model = load_model(t.init_model, t, env=vec_env, apply_training_settings=True)
     else:
         model = DQN(
             DQNPolicy,
@@ -135,6 +166,7 @@ def train(cfg, run, emit, should_stop=lambda: False):
             exploration_final_eps=t.exploration_final,
             policy_kwargs=policy_kwargs(t),
             seed=t.seed,
+            device=device,
             verbose=0,
         )
 

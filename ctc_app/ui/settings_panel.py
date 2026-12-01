@@ -55,10 +55,19 @@ LABELS = {
     "exploration_initial": "Initial ε",
     "exploration_final": "Final ε",
     "lstm_units": "LSTM units",
+    "device": "Device",
+    "cpu_threads": "CPU threads",
     "seed": "Seed",
     "init_model": "Model",
     "limit_levels": "Fixed-level baselines (− passive, + aggr.)",
     "include_random": "Random baseline",
+}
+
+# Settings that define a saved model (its inputs, actions and network): they
+# are taken from the model's run and cannot be edited while it is selected.
+FIXED_BY_MODEL = {
+    ("env", "side"), ("env", "level_unit"), ("env", "level_min"), ("env", "level_max"),
+    ("env", "level_step"), ("env", "lookback"), ("env", "book_size"), ("train", "lstm_units"),
 }
 
 GROUPS = [
@@ -140,7 +149,18 @@ class _ModelChoice(QWidget):
                     episodes = sum(1 for line in f if line.strip())
             except OSError:
                 episodes = 0
-            status, reasons = self._status_of(cfg)
+            # Selecting a model loads its settings, so only what cannot be
+            # fixed that way blocks it (e.g. an older simulator).
+            from ctc_app.core.config import RunConfig
+            from ctc_app.core.compat import check_trained_config
+
+            own = RunConfig.from_dict(cfg)
+            if self.config_provider is not None:
+                own.data = self.config_provider().data
+            errors, _ = check_trained_config(cfg, own)
+            status, reasons = ("error", errors) if errors else ("ok", [])
+            if self._value == run.model_path:
+                status, reasons = self._status_of(cfg)  # the selection: against the current settings
             mark = {"ok": "✔", "warn": "⚠", "error": "✖"}[status]
             self.combo.addItem("%s Continue %s (%s episodes)" % (mark, run.name, "{:,}".format(episodes)), run.model_path)
             self._info[run.model_path] = (status, reasons)
@@ -266,6 +286,7 @@ class SettingsPanel(QWidget):
         elif f.name == "init_model":
             w = _ModelChoice()
             w.changed.connect(self.changed)
+            w.changed.connect(lambda w=w: self._model_selected(w.value()))
         elif f.type is list or f.type == "list":
             w = QLineEdit()
             w.setPlaceholderText("comma separated, e.g. 0, 5, 10")
@@ -277,8 +298,33 @@ class SettingsPanel(QWidget):
 
     # Config binding -------------------------------------------------------
 
-    def set_config(self, cfg):
+    def _model_selected(self, path):
+        """A saved model brings its settings: the environment and training
+        settings of its run are loaded, and those that define the model are
+        locked. "New model" unlocks them and keeps the current values."""
+        import json
+        import os
+
+        if path:
+            run_config = os.path.join(os.path.dirname(path), "config.json")
+            if os.path.exists(run_config):
+                with open(run_config) as f:
+                    trained = RunConfig.from_dict(json.load(f))
+                self._set_values(trained, groups=("env", "train"), skip={("train", "init_model")})
+        self._lock(bool(path))
+        self.changed.emit()
+
+    def _lock(self, locked):
+        for key in FIXED_BY_MODEL:
+            w, f = self._editors[key]
+            w.setEnabled(not locked)
+            help_text = f.metadata.get("help", "")
+            w.setToolTip(("Fixed by the selected model (choose \"New model\" to change it).\n\n" if locked else "") + help_text)
+
+    def _set_values(self, cfg, groups=None, skip=()):
         for (group, name), (w, f) in self._editors.items():
+            if (groups and group not in groups) or (group, name) in skip:
+                continue
             value = getattr(getattr(cfg, group), name)
             w.blockSignals(True)
             if isinstance(w, QComboBox):
@@ -294,6 +340,10 @@ class SettingsPanel(QWidget):
             else:
                 w.setText(str(value))
             w.blockSignals(False)
+
+    def set_config(self, cfg):
+        self._set_values(cfg)
+        self._lock(bool(cfg.train.init_model))
         self.name.blockSignals(True)
         self.name.setText(cfg.name)
         self.name.blockSignals(False)

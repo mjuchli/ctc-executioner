@@ -77,7 +77,13 @@ def _actions(env):
 def check_trained_config(trained, cfg, shapes=True):
     """Like check_model, from the run config a model was trained with only
     (cheap: does not open the model file). trained: the run's config dict."""
+    from ctc_app.core.config import SIM_VERSION
+
     errors, warnings = [], []
+    version = trained.get("sim_version", 1)
+    if version != SIM_VERSION:
+        errors.append("Trained with an older simulator (version %d, current %d): it saw different inputs."
+                      % (version, SIM_VERSION))
     env_then = {**LEGACY, **trained.get("env", {})}
     if shapes:
         now = {"level_min": cfg.env.level_min, "level_max": cfg.env.level_max, "level_step": cfg.env.level_step}

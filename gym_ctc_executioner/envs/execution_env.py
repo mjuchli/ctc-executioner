@@ -77,7 +77,8 @@ class ExecutionEnv(gym.Env):
                    priceAnchor=ANCHOR_ASK,
                    rewardMode=REWARD_ORIGINAL,
                    levelUnit=UNIT_USD,
-                   marketImpact=IMPACT_STEP
+                   marketImpact=IMPACT_STEP,
+                   priceFeature="ratio"
                    ):
         self.orderbook = orderbook
         self.side = side
@@ -89,15 +90,18 @@ class ExecutionEnv(gym.Env):
         self.bookSize = bookSize
         self.featureType = featureType
         if self.featureType == FeatureType.ORDERS:
-            self.observation_space = spaces.Box(low=0.0, high=10.0, shape=(2*self.lookback+1, self.bookSize, 2))
+            self.observation_space = spaces.Box(low=-np.inf, high=np.inf, shape=(2*self.lookback+1, self.bookSize, 2), dtype=np.float32)
         else:
-            self.observation_space = spaces.Box(low=0.0, high=100.0, shape=(self.lookback+1, 3))
+            self.observation_space = spaces.Box(low=-np.inf, high=np.inf, shape=(self.lookback+1, 3), dtype=np.float32)
         self.callbacks = callbacks
         self.fillModel = fillModel
         self.priceAnchor = priceAnchor
         self.rewardMode = rewardMode
         self.levelUnit = levelUnit
         self.marketImpact = marketImpact
+        # How book prices appear in observations: "ratio" (price / best ask,
+        # original) or "bps" (distance from the best ask in basis points).
+        self.priceFeature = priceFeature
         self.episodeActions = []
 
     def setOrderbook(self, orderbook):
@@ -119,12 +123,12 @@ class ExecutionEnv(gym.Env):
     def setLookback(self, lookback):
         self.lookback = lookback
         if self.bookSize is not None:
-            self.observation_space = spaces.Box(low=0.0, high=10.0, shape=(2*self.lookback, self.bookSize, 2))
+            self.observation_space = spaces.Box(low=-np.inf, high=np.inf, shape=(2*self.lookback+1, self.bookSize, 2), dtype=np.float32)
 
     def setBookSize(self, bookSize):
         self.bookSize = bookSize
         if self.lookback is not None:
-            self.observation_space = spaces.Box(low=0.0, high=10.0, shape=(2*self.lookback, self.bookSize, 2))
+            self.observation_space = spaces.Box(low=-np.inf, high=np.inf, shape=(2*self.lookback+1, self.bookSize, 2), dtype=np.float32)
 
 
 
@@ -238,7 +242,8 @@ class ExecutionEnv(gym.Env):
                 normalize=True,
                 price=True,
                 size=True,
-                levels = self.bookSize
+                levels = self.bookSize,
+                price_unit=self.priceFeature
             )
         else:
             state = self.orderbook.getState(orderbookIndex)
@@ -346,7 +351,8 @@ class ExecutionEnv(gym.Env):
             "i_next": state_next.getI(),
             "t_next": state_next.getT(),
         }
-        return state_next.toArray(), reward, terminated, truncated, info
+        # float32: what the network uses (the Apple GPU has no float64).
+        return state_next.toArray().astype(np.float32), reward, terminated, truncated, info
 
     def reset(self, seed=None, options=None):
         if seed is not None:
@@ -370,7 +376,7 @@ class ExecutionEnv(gym.Env):
         self.episodeStartTs = self.orderbook.getState(orderbookIndex).getTimestamp().timestamp()
         self.arrivalPrice = self.orderbook.getState(orderbookIndex).getBidAskMid()
         self.actionState = state
-        return state.toArray()
+        return state.toArray().astype(np.float32)
 
     def render(self):
         pass

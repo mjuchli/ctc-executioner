@@ -47,6 +47,9 @@ class Run:
             path = os.path.join(root, "%s-%s-%d" % (stamp, name, n))
         os.makedirs(path)
         run = Run(path)
+        from ctc_app.core.config import SIM_VERSION
+
+        config.sim_version = SIM_VERSION  # the simulator this run uses
         config.save(run.file("config.json"))
         return run
 

@@ -111,7 +111,8 @@ class ArrayOrderbook:
         index = int(starts[random.randrange(len(starts))])
         return self.getState(index), index
 
-    def getBidAskFeatures(self, state_index, lookback, qty=None, price=True, size=True, normalize=True, levels=20):
+    def getBidAskFeatures(self, state_index, lookback, qty=None, price=True, size=True, normalize=True, levels=20,
+                          price_unit="ratio"):
         """Same layout as Orderbook.getBidAskFeatures: (2 * lookback, levels,
         count(features)), oldest state first, bids then asks per state,
         missing levels zero."""
@@ -126,6 +127,8 @@ class ArrayOrderbook:
             assert qty is not None
             best_ask = ask_px[:, :1]
             bid_px, ask_px = bid_px / best_ask, ask_px / best_ask
+            if price_unit == "bps":  # distance from the best ask in bps
+                bid_px, ask_px = (bid_px - 1.0) * 1e4, (ask_px - 1.0) * 1e4
             bid_sz, ask_sz = bid_sz / qty, ask_sz / qty
         bids = np.stack([bid_px, bid_sz], axis=-1)
         asks = np.stack([ask_px, ask_sz], axis=-1)

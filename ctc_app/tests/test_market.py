@@ -160,10 +160,14 @@ def test_array_book_features_match_the_original_orderbook(root):
             continue
         for levels in (3, 8):
             for norm in (True, False):
-                a = book.getBidAskFeatures(i, 10, qty=1.5, normalize=norm, levels=levels)
-                b = old.getBidAskFeatures(i, 10, qty=1.5, normalize=norm, levels=levels)
-                assert a.shape == b.shape and np.allclose(a, b, rtol=1e-12, atol=0)
-                checked += 1
+                for unit in ("ratio", "bps"):
+                    a = book.getBidAskFeatures(i, 10, qty=1.5, normalize=norm, levels=levels, price_unit=unit)
+                    b = old.getBidAskFeatures(i, 10, qty=1.5, normalize=norm, levels=levels, price_unit=unit)
+                    assert a.shape == b.shape and np.allclose(a, b, rtol=1e-9, atol=1e-9)
+                    checked += 1
+    # bps: best ask at 0, every bid below it.
+    f = book.getBidAskFeatures(30, 10, qty=1.0, normalize=True, levels=3, price_unit="bps")
+    assert f[-1, 0, 0] == 0.0 and f[-2, 0, 0] < 0.0
     assert checked > 50
     # States expose the same best prices.
     st = book.getState(20)

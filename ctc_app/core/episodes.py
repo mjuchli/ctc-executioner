@@ -66,6 +66,7 @@ def make_env(env_cfg, book=None):
         rewardMode=env_cfg.reward,
         levelUnit=env_cfg.level_unit,
         marketImpact=env_cfg.market_impact,
+        priceFeature="bps",  # simulator version 2
     )
     return env
 

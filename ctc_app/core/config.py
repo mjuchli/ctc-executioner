@@ -9,6 +9,14 @@ import json
 from dataclasses import asdict, dataclass, field, fields
 
 
+# Version of the simulator (environment, matching, features). Bump it whenever
+# a change alters what a model sees or what its actions do: saved models of
+# another version cannot be continued or evaluated.
+#   1: everything before 2026-12-02 (runs without a sim_version)
+#   2: price features in bps from the best ask
+SIM_VERSION = 2
+
+
 def setting(default, help, **meta):
     """A config field with UI metadata (help text, min/max, step, choices)."""
     if isinstance(default, list):
@@ -119,31 +127,43 @@ class EnvConfig:
 class TrainConfig:
     init_model: str = setting(
         "", "Train a new model from scratch, or continue training a saved one. A saved model only fits the settings "
-            "it was trained with: ✔ fits, ⚠ trained with different settings (its actions may mean something else), "
-            "✖ does not fit (different number of price levels, lookback, book levels or LSTM size)."
+            "it was trained with, so selecting one loads its settings and locks those that define it (price levels, "
+            "lookback, book levels, side, LSTM size). ✔ usable, ⚠ some unlocked settings differ from training, "
+            "✖ not usable (trained with an older simulator)."
     )
-    episodes: int = setting(500, "Number of training episodes.", min=1, max=1_000_000, step=100)
-    learning_rate: float = setting(1e-3, "Adam learning rate of the Q-network.", min=1e-6, max=1.0, step=1e-4, decimals=6)
+    episodes: int = setting(3000, "Number of training episodes.", min=1, max=1_000_000, step=100)
+    learning_rate: float = setting(5e-4, "Adam learning rate of the Q-network.", min=1e-6, max=1.0, step=1e-4, decimals=6)
     buffer_size: int = setting(50_000, "Replay buffer size (transitions).", min=100, max=10_000_000, step=1000)
     learning_starts: int = setting(
-        100, "Transitions collected with the initial exploration before learning starts.", min=0, max=1_000_000
+        1000, "Transitions collected with the initial exploration before learning starts.", min=0, max=1_000_000
     )
-    batch_size: int = setting(32, "Transitions per gradient step.", min=1, max=4096)
+    batch_size: int = setting(
+        128, "Transitions per gradient step. With an update every 4 steps, 128 learns from as many transitions per "
+             "step as 32 every step, but runs much faster (especially on the Apple GPU).", min=1, max=4096)
     gamma: float = setting(0.99, "Discount factor for future rewards.", min=0.0, max=1.0, step=0.01, decimals=3)
     tau: float = setting(
-        0.01, "Soft update rate of the target network (1.0 = hard copy).", min=0.0, max=1.0, step=0.01, decimals=3
+        1.0, "Soft update rate of the target network (1.0 = hard copy).", min=0.0, max=1.0, step=0.01, decimals=3
     )
-    target_update_interval: int = setting(100, "Steps between target network updates.", min=1, max=1_000_000)
-    train_freq: int = setting(1, "Environment steps between gradient updates.", min=1, max=1000)
+    target_update_interval: int = setting(500, "Steps between target network updates.", min=1, max=1_000_000)
+    train_freq: int = setting(4, "Environment steps between gradient updates.", min=1, max=1000)
     gradient_steps: int = setting(1, "Gradient steps per update.", min=1, max=100)
     exploration_fraction: float = setting(
-        0.1, "Fraction of the training (by steps) over which epsilon decays from initial to final.",
+        0.3, "Fraction of the training (by steps) over which epsilon decays from initial to final.",
         min=0.0, max=1.0, step=0.05, decimals=3,
     )
     exploration_initial: float = setting(1.0, "Epsilon at the start: probability of a random action.", min=0.0, max=1.0, step=0.05, decimals=3)
     exploration_final: float = setting(0.05, "Epsilon after the decay.", min=0.0, max=1.0, step=0.01, decimals=3)
-    lstm_units: int = setting(512, "Hidden units of the LSTM that reads the order book history.", min=8, max=4096)
+    lstm_units: int = setting(128, "Hidden units of the LSTM that reads the order book history.", min=8, max=4096)
     seed: int = setting(0, "Random seed for training (episode sampling, network init, exploration).", min=0, max=2**31 - 1)
+    device: str = setting(
+        "mps", "Where the network is trained: mps (the Apple GPU; falls back to cpu if not available) or cpu. "
+               "On an M5 Max with batch 128 and an update every 4 steps: ~390 steps/s vs ~120 on one CPU core.",
+        choices=["cpu", "mps"],
+    )
+    cpu_threads: int = setting(
+        1, "CPU threads for the network. Small networks are often fastest with few threads; several jobs at once "
+           "should share the cores.", min=1, max=64,
+    )
 
 
 @dataclass
@@ -169,6 +189,7 @@ class RunConfig:
     env: EnvConfig = field(default_factory=EnvConfig)
     train: TrainConfig = field(default_factory=TrainConfig)
     eval: EvalConfig = field(default_factory=EvalConfig)
+    sim_version: int = SIM_VERSION
 
     def to_dict(self):
         return asdict(self)
@@ -185,6 +206,7 @@ class RunConfig:
             env=build(EnvConfig, d.get("env")),
             train=build(TrainConfig, d.get("train")),
             eval=build(EvalConfig, d.get("eval")),
+            sim_version=d.get("sim_version", 1),
         )
 
     # Earlier default baseline lists; settings that still have one were never
@@ -196,6 +218,17 @@ class RunConfig:
         saved runs, which must keep what was actually used). Returns the
         names of the upgraded settings."""
         upgraded = []
+        t, new = self.train, TrainConfig()
+        # Old speed-related defaults (CPU-era): batch 32 every step, LSTM 512,
+        # soft target updates every 100 steps, exploration over 10 %.
+        old_speed = {"batch_size": 32, "train_freq": 1, "lstm_units": 512, "tau": 0.01,
+                     "target_update_interval": 100, "exploration_fraction": 0.1, "learning_starts": 100,
+                     "device": "cpu", "cpu_threads": 4}
+        changed = [k for k, old in old_speed.items() if getattr(t, k) == old]
+        for k in changed:
+            setattr(t, k, getattr(new, k))
+        if changed:
+            upgraded.append("Training (faster defaults): " + ", ".join("%s → %s" % (k, getattr(t, k)) for k in changed))
         if self.eval.limit_levels in self.OLD_DEFAULT_LIMIT_LEVELS:
             self.eval.limit_levels = EvalConfig().limit_levels
             upgraded.append("Fixed-level baselines → %s" % ", ".join("%+d" % l if l else "0" for l in self.eval.limit_levels))

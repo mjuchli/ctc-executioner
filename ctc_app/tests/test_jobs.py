@@ -144,3 +144,49 @@ def test_model_compatibility_check(tmp_path):
     other.train.init_model = run.model_path
     with pytest.raises(ValueError, match="price levels"):
         engine.train(other, None, lambda e: None)
+
+
+def test_continuing_applies_the_current_training_settings(tmp_path):
+    from ctc_app.core import engine
+
+    cfg = config("first")
+    cfg.train.episodes = 30
+    cfg.train.learning_rate = 1e-3
+    run = Run.create(cfg, root=str(tmp_path))
+    engine.train(cfg, run, lambda e: None)
+
+    more = config("second")
+    more.train.episodes = 5
+    more.train.init_model = run.model_path
+    more.train.learning_rate = 1e-5
+    more.train.exploration_initial = more.train.exploration_final = 0.2
+    more.train.buffer_size = 1234
+    eps = []
+    model = engine.train(more, None, lambda e: e["type"] == "train_episode" and eps.append(e["record"]["epsilon"]))
+    assert model.learning_rate == 1e-5
+    assert model.lr_schedule(1.0) == pytest.approx(1e-5)
+    assert model.replay_buffer.buffer_size == 1234
+    assert eps and all(e == pytest.approx(0.2) for e in eps)
+
+
+def test_models_of_an_older_simulator_are_refused(tmp_path):
+    import json
+
+    from ctc_app.core.compat import check_model, check_trained_config
+
+    cfg = config("model")
+    cfg.train.episodes = 3
+    run = Run.create(cfg, root=str(tmp_path))
+    from ctc_app.core import engine
+
+    engine.train(cfg, run, lambda e: None)
+    with open(run.file("config.json")) as f:
+        saved = json.load(f)
+    assert check_trained_config(saved, cfg) == ([], [])
+    saved.pop("sim_version")  # as in runs from before versioning
+    errors, _ = check_trained_config(saved, cfg)
+    assert any("older simulator" in e for e in errors)
+    with open(run.file("config.json"), "w") as f:
+        json.dump(saved, f)
+    errors, _ = check_model(run.model_path, cfg)
+    assert any("older simulator" in e for e in errors)
