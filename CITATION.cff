@@ -1,0 +1,19 @@
+cff-version: 1.2.0
+message: "If you use this software or simulation environment, please cite it as below."
+type: software
+title: "ctc-executioner"
+authors:
+- family-names: "Juchli"
+  given-names: "Marc"
+repository-code: "https://github.com/mjuchli/ctc-executioner"
+preferred-citation:
+  type: thesis
+  thesis-type: "Master's thesis"
+  title: "Limit order placement optimization with Deep Reinforcement Learning"
+  authors:
+  - family-names: "Juchli"
+    given-names: "Marc"
+  institution:
+    name: "Delft University of Technology"
+  year: 2018
+  url: "https://github.com/mjuchli/ctc-executioner"

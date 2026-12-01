@@ -4,6 +4,28 @@ CTC-Executioner is a tool that provides an on-demand execution/placement strateg
 
 The methods being used are based on a research project (master thesis) currently proceeding at TU Delft.
 
+## ⚖️ Academic Citation Notice
+
+If you use this codebase, the `ctc-executioner` simulation environment, or the underlying reinforcement learning abstractions for your research, benchmarks, or publications, **you are requested to cite the original foundational thesis**.
+
+Using this framework as a baseline or structural pipeline without proper attribution contributes to citation decay. Please include the citation block below in your work.
+
+**BibTeX:**
+
+```bibtex
+@mastersthesis{juchli2018limit,
+  author       = {Juchli, Marc},
+  title        = {Limit order placement optimization with Deep Reinforcement Learning},
+  school       = {Delft University of Technology},
+  year         = {2018},
+  type         = {Master's thesis},
+  url          = {https://tudelft.nl},
+  note         = {Open-source framework available at: https://github.com/mjuchli/ctc-executioner}
+}
+```
+
+The same citation is provided in [`CITATION.cff`](CITATION.cff), so GitHub shows a **"Cite this repository"** button (APA and BibTeX) in the repository sidebar.
+
 ## Requirements
 
 - **Python**: 3.10 or higher (tested with Python 3.13.7)
