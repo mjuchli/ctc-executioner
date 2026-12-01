@@ -168,6 +168,35 @@ Never delete run folders by pattern in the project's `runs/`.
 
 ## Log
 
+### 2026-12-02 — Feature representations and filters (sim v3)
+
+- `ctc_executioner/features.py`: `book_features(orderbook, index, lookback, qty,
+  levels, representation, smoothing, window)` on top of the raw (un-
+  normalised) `getBidAskFeatures`, for both order books. Representations:
+  `window` (default; all states in bps from the current best ask) and
+  `state` (each state from its own best ask, = sim v2). Causal filters:
+  `none`, `moving average`, `exponential` (span N); missing levels (size 0)
+  excluded and kept 0. `history()` = lookback + filter warm-up; episode starts
+  (env `getRandomState`, `EnvConfig.history()` in sampling) leave room for it.
+- Settings `EnvConfig.features`, `smoothing`, `smoothing_window`; locked with a
+  selected model (`FIXED_BY_MODEL`); `compat.INPUTS` makes differences errors.
+  `SIM_VERSION = 3`.
+- Tests `ctc_app/tests/test_features.py`: state == previous bps features (both
+  books), window shows movement, moving average = mean of last N, **causality**
+  (changing later states never changes features, all combinations), missing
+  levels, episode starts ≥ history. 55 tests pass.
+- `tools/sanity.py`: rising / oscillating / noisy synthetic markets, PASS/FAIL.
+- Verification (10,000 episodes, one seed each, bps vs mid):
+  window/none: rising PASS (+4.21 = best fixed), oscillating PASS (+0.44 vs
+  −0.50), noisy FAIL (+0.94 vs +1.74 passive 5 bps). state/none noisy: −0.26,
+  one level only. window + moving average 10 noisy: +0.98 vs +1.79 FAIL.
+  window + exponential 10 noisy: +2.16 vs +2.06 PASS (+0.10 ±1.57, n.s.).
+  → "window" clearly beats "state". Smoothing: EMA looked best, MA did not
+  help; single seeds and ±1.5 bps CIs make the filter comparison
+  inconclusive (needs several seeds). "Best fixed" differs slightly between
+  runs because the filter warm-up shifts the sampled episodes (comparisons
+  within a run are paired).
+
 ### 2026-12-02 — Sanity test: the agent cannot see price movement
 
 - Synthetic books (`Orderbook.createArtificial`, 0.1 BTC per $0.10 level,

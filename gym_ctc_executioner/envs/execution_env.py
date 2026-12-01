@@ -10,6 +10,7 @@ from ctc_executioner.order import Order
 from ctc_executioner.order_type import OrderType
 from ctc_executioner.order_side import OrderSide
 from ctc_executioner.feature_type import FeatureType
+from ctc_executioner import features
 from ctc_executioner.match_engine import FILL_ORIGINAL, IMPACT_STEP
 
 # Where limit prices and the reference price are anchored.
@@ -78,7 +79,10 @@ class ExecutionEnv(gym.Env):
                    rewardMode=REWARD_ORIGINAL,
                    levelUnit=UNIT_USD,
                    marketImpact=IMPACT_STEP,
-                   priceFeature="ratio"
+                   priceFeature="ratio",
+                   featureRepresentation=None,
+                   smoothing="none",
+                   smoothingWindow=1
                    ):
         self.orderbook = orderbook
         self.side = side
@@ -102,6 +106,12 @@ class ExecutionEnv(gym.Env):
         # How book prices appear in observations: "ratio" (price / best ask,
         # original) or "bps" (distance from the best ask in basis points).
         self.priceFeature = priceFeature
+        # With a representation (see ctc_executioner.features), observations
+        # are built by features.book_features, incl. the smoothing filter;
+        # None keeps getBidAskFeatures (original behaviour).
+        self.featureRepresentation = featureRepresentation
+        self.smoothing = smoothing
+        self.smoothingWindow = smoothingWindow
         self.episodeActions = []
 
     def setOrderbook(self, orderbook):
@@ -165,7 +175,7 @@ class ExecutionEnv(gym.Env):
         return runtime
 
     def _get_random_orderbook_state(self):
-        return self.orderbook.getRandomState(runtime=max(self.T), min_head=self.lookback)
+        return self.orderbook.getRandomState(runtime=max(self.T), min_head=self.history())
 
     def _anchorPrice(self, orderbookState):
         if self.priceAnchor == ANCHOR_OWN_SIDE and self.side == OrderSide.BUY:
@@ -233,7 +243,18 @@ class ExecutionEnv(gym.Env):
         execution.setOrderbookIndex(self.orderbookIndex)
         return execution
 
+    def history(self):
+        """Past states an observation reads (lookback plus filter warm-up)."""
+        if self.featureRepresentation is None:
+            return self.lookback
+        return features.history(self.lookback, self.smoothing, self.smoothingWindow)
+
     def _makeFeature(self, orderbookIndex, qty):
+        if self.featureType == FeatureType.ORDERS and self.featureRepresentation is not None:
+            return features.book_features(
+                self.orderbook, orderbookIndex, self.lookback, qty=self.I[-1], levels=self.bookSize,
+                representation=self.featureRepresentation, smoothing=self.smoothing, window=self.smoothingWindow,
+            )
         if self.featureType == FeatureType.ORDERS:
             return self.orderbook.getBidAskFeatures(
                 state_index=orderbookIndex,

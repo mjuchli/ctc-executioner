@@ -28,7 +28,10 @@ MEANING = {
     "market_impact": "market impact",
 }
 # Defaults of settings added after older runs were saved, as they behaved then.
-LEGACY = {"level_unit": "usd", "market_impact": "step", "fill_model": "original", "reward": "original"}
+LEGACY = {"level_unit": "usd", "market_impact": "step", "fill_model": "original", "reward": "original",
+          "features": "state", "smoothing": "none", "smoothing_window": 5}
+# Settings that change what the model sees: a model cannot be used with others.
+INPUTS = {"features": "feature representation", "smoothing": "smoothing", "smoothing_window": "smoothing window"}
 
 
 def check_model(path, cfg):
@@ -93,6 +96,10 @@ def check_trained_config(trained, cfg, shapes=True):
         if (env_then["lookback"], env_then["book_size"]) != (cfg.env.lookback, cfg.env.book_size):
             errors.append("The model sees lookback %d / %d book levels, the settings have %d / %d."
                           % (env_then["lookback"], env_then["book_size"], cfg.env.lookback, cfg.env.book_size))
+    for key, label in INPUTS.items():
+        then, now = env_then.get(key), getattr(cfg.env, key)
+        if then != now:
+            errors.append("The model saw %s %s, the settings have %s." % (label, then, now))
     for key, label in MEANING.items():
         then, now = env_then.get(key), getattr(cfg.env, key)
         if then is not None and then != now:

@@ -66,7 +66,10 @@ def make_env(env_cfg, book=None):
         rewardMode=env_cfg.reward,
         levelUnit=env_cfg.level_unit,
         marketImpact=env_cfg.market_impact,
-        priceFeature="bps",  # simulator version 2
+        priceFeature="bps",
+        featureRepresentation=env_cfg.features,
+        smoothing=env_cfg.smoothing,
+        smoothingWindow=env_cfg.smoothing_window,
     )
     return env
 
@@ -212,7 +215,7 @@ class EpisodeRecorder(gym.Wrapper):
         from ctc_app.core.datasets import count_episode_starts
 
         keys = sorted(books)
-        sizes = [count_episode_starts(books[k], env_cfg.horizon, env_cfg.lookback) for k in keys]
+        sizes = [count_episode_starts(books[k], env_cfg.horizon, env_cfg.history()) for k in keys]
         if sum(sizes) == 0:
             raise ValueError("No training file has enough data for the horizon and lookback.")
         self._keys = keys

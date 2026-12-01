@@ -39,6 +39,9 @@ LABELS = {
     "lookback": "Lookback (states)",
     "book_size": "Book levels",
     "fill_model": "Fill model",
+    "features": "Price features",
+    "smoothing": "Smoothing",
+    "smoothing_window": "Smoothing window (states)",
     "reward": "Reward",
     "market_impact": "Market impact",
     "episodes": "Episodes",
@@ -68,6 +71,7 @@ LABELS = {
 FIXED_BY_MODEL = {
     ("env", "side"), ("env", "level_unit"), ("env", "level_min"), ("env", "level_max"),
     ("env", "level_step"), ("env", "lookback"), ("env", "book_size"), ("train", "lstm_units"),
+    ("env", "features"), ("env", "smoothing"), ("env", "smoothing_window"),
 }
 
 GROUPS = [

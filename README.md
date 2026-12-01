@@ -68,7 +68,10 @@ The app trains an execution agent and shows, as transparently as possible, wheth
 2. **Settings** tab — every setting has a tooltip. The most important ones:
    - *Environment*: side (buy/sell), inventory, horizon, decision interval, **price levels**
      (in basis points of the price; **negative = passive** — sell above the ask / buy below the bid,
-     **positive = aggressive** — towards the other side of the book), fill model, **market impact**, reward.
+     **positive = aggressive** — towards the other side of the book), fill model, **market impact**, reward,
+     and what the agent sees: **price features** (*window*: the lookback relative to the current best ask, so
+     price movement is visible; *state*: each snapshot relative to its own best ask) and an optional causal
+     **smoothing** filter (moving average or exponential over N states).
    - *Training*: **Model** — *New model* or continue a saved one. Saved models are marked
      ✔ fits the settings / ⚠ trained with different settings / ✖ does not fit; the toolbar always shows
      what the next training does. Then episodes and the DQN hyperparameters.
@@ -147,7 +150,13 @@ Live collection (Bitfinex/Kraken via `ccxt`), trade backfill and paper trading a
 
 ```bash
 python -m pytest ctc_app/tests
+python tools/sanity.py          # can the agent learn in synthetic markets where the answer is known? (~5 min)
 ```
+
+`tools/sanity.py` trains on three synthetic markets — a steadily rising price (a fixed strategy is best),
+an oscillating price (the agent has to read the market to beat every fixed strategy) and the oscillation with
+noise (to check filters) — and reports PASS/FAIL. Options: `--market`, `--features`, `--smoothing`,
+`--window`, `--episodes`.
 
 Covers inventory accounting, fill and market impact models, buy/sell symmetry, price level semantics,
 the episode clock, the reward, the statistics, the job queue, model compatibility checks and the market

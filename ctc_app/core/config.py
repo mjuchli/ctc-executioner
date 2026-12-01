@@ -14,7 +14,8 @@ from dataclasses import asdict, dataclass, field, fields
 # another version cannot be continued or evaluated.
 #   1: everything before 2026-12-02 (runs without a sim_version)
 #   2: price features in bps from the best ask
-SIM_VERSION = 2
+#   3: feature representation ("window" by default) and smoothing filters
+SIM_VERSION = 3
 
 
 def setting(default, help, **meta):
@@ -97,6 +98,21 @@ class EnvConfig:
         25, "Number of past order book states in the observation.", min=1, max=200
     )
     book_size: int = setting(10, "Order book levels per side in the observation.", min=1, max=100)
+    features: str = setting(
+        "window",
+        "How the agent sees book prices. window: every state in the lookback relative to the current best ask, in "
+        "bps, so it sees where the price came from. state: every state relative to its own best ask (shape of each "
+        "snapshot only, no price movement; the agent then cannot react to trends).",
+        choices=["window", "state"],
+    )
+    smoothing: str = setting(
+        "none",
+        "Filter applied to the features over time, using only the current and earlier states (no look-ahead). "
+        "moving average: mean of the last N states. exponential: exponentially weighted with span N. Reduces "
+        "noise, at the cost of reacting later.",
+        choices=["none", "moving average", "exponential"],
+    )
+    smoothing_window: int = setting(5, "N, the number of states the smoothing filter spans.", min=1, max=500)
     fill_model: str = setting(
         "realistic",
         "How the simulator fills limit orders. realistic: an order fills at book prices only when placed; "
@@ -121,6 +137,13 @@ class EnvConfig:
         "fills twice; it teaches the agent to avoid early fills.",
         choices=["shortfall", "original"],
     )
+
+
+    def history(self):
+        """Past states an observation reads: lookback plus filter warm-up."""
+        from ctc_executioner.features import history
+
+        return history(self.lookback, self.smoothing, self.smoothing_window)
 
 
 @dataclass

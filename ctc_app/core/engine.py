@@ -200,7 +200,7 @@ def evaluate(cfg, run, emit, model=None, should_stop=lambda: False):
     books = load_books(cfg.data.test_keys(), emit)
     env = make_env(cfg.env)
     rng = np.random.default_rng(e.seed)
-    starts = sample_episode_starts(books, cfg.env.horizon, cfg.env.lookback, e.episodes, rng)
+    starts = sample_episode_starts(books, cfg.env.horizon, cfg.env.history(), e.episodes, rng)
 
     policies = []
     for level in e.limit_levels:
