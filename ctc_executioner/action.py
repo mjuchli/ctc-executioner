@@ -1,7 +1,7 @@
 import copy
 from ctc_executioner.order_side import OrderSide
 from ctc_executioner.order_type import OrderType
-from ctc_executioner.match_engine import MatchEngine
+from ctc_executioner.match_engine import MatchEngine, FILL_ORIGINAL
 import numpy as np
 
 class Action(object):
@@ -15,6 +15,7 @@ class Action(object):
         self.orderbookIndex = None
         self.state = None
         self.referencePrice = None
+        self.fillModel = FILL_ORIGINAL
 
     def __str__(self):
         s = '----------ACTION----------\n'
@@ -161,7 +162,7 @@ class Action(object):
         return self
 
     def getMatchEngine(self, orderbook):
-        return MatchEngine(orderbook, self.getOrderbookIndex())
+        return MatchEngine(orderbook, self.getOrderbookIndex(), fillModel=self.fillModel)
 
     def run(self, orderbook):
         """Runs action using match engine.

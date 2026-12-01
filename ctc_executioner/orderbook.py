@@ -215,6 +215,15 @@ class Orderbook(object):
             raise Exception("Index out of orderbook state.")
         return self.states[index]
 
+    def getIndexAtTime(self, ts):
+        """Index of the last state at or before unix time ts, i.e. the book as
+        it was at that time (0 if ts is before the first state)."""
+        key = (id(self.states), len(self.states))
+        if getattr(self, "_stateTsKey", None) != key:
+            self._stateTs = np.array([s.getTimestamp().timestamp() for s in self.states])
+            self._stateTsKey = key
+        return max(0, int(np.searchsorted(self._stateTs, ts, side="right")) - 1)
+
     def getDictState(self, index):
         if len(self.dictBook) <= index:
             raise Exception("Index out of orderbook state.")

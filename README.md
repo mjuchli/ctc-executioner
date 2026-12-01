@@ -15,6 +15,32 @@ The methods being used are based on a research project (master thesis) currently
 pip install -r requirements.txt
 ```
 
+## Desktop App (backtesting)
+
+```bash
+source venv/bin/activate
+python -m ctc_app
+```
+
+1. **Data** tab: pick a folder of order book event files (`.tsv`) and tick which
+   files to train on and which to test on (keep them separate).
+2. **Settings** tab: environment (side, inventory, horizon, decision interval,
+   price levels, fill model), training (episodes, DQN hyperparameters) and
+   evaluation (episodes, baselines). Hover any setting for an explanation.
+3. **▶ Train + Evaluate**: trains in a background process with live charts,
+   then runs the agent and all baselines on the same test episodes.
+4. **Evaluation** tab: verdict (agent vs the best baseline, with 95% confidence
+   interval), per-strategy table, and every episode. Double-click an episode
+   to see it in **Episode replay**: the book, every order, every fill.
+5. **Runs** tab: every run is saved under `runs/` (settings, training
+   episodes, evaluation, model) and can be reopened or re-evaluated.
+
+Execution quality is the average fill price minus the mid price at the
+episode start (for sells; reversed for buys), in $ per BTC. Higher is better.
+
+Tests: `python -m pytest ctc_app/tests`. Development notes and current status:
+[`docs/HANDOVER.md`](docs/HANDOVER.md).
+
 ## Running the Agent
 
 ### 1. Activate the Virtual Environment

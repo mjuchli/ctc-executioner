@@ -8,4 +8,6 @@ gymnasium>=1.0.0
 python-dateutil>=2.8.0
 scikit-learn>=1.3.0
 stable-baselines3>=2.0.0
+PySide6-Essentials>=6.8
+pyqtgraph>=0.13.7
 # Legacy Keras agents (agent_dqn.py, agent_keras_rl.py) need: pip install -e ".[keras]"

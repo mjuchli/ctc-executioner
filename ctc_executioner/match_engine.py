@@ -7,12 +7,26 @@ import logging
 import numpy as np
 
 
+# How limit orders are filled over the states of a matching period.
+#
+# FILL_ORIGINAL: every state is matched as if the order had just arrived.
+#   A resting order is filled at the (better) prices of the book levels that
+#   cross it, and the same liquidity can fill it again in every later state.
+# FILL_REALISTIC: only the state the order is placed in fills at book prices
+#   (the order takes liquidity). In later states the order rests in the book,
+#   so crossing liquidity fills it at its limit price. Liquidity used in a
+#   matching period is not available again in that period.
+FILL_ORIGINAL = "original"
+FILL_REALISTIC = "realistic"
+
+
 class MatchEngine(object):
 
-    def __init__(self, orderbook, index=0, maxRuntime=100):
+    def __init__(self, orderbook, index=0, maxRuntime=100, fillModel=FILL_ORIGINAL):
         self.orderbook = orderbook
         self.index = index
         self.maxRuntime = maxRuntime
+        self.fillModel = fillModel
         self.matches = set()
         self.recordMatches = False
         self._state_cache = {}  # Cache for orderbook states
@@ -157,6 +171,46 @@ class MatchEngine(object):
 
         return partialTrades
 
+    def matchLimitOrderRealistic(self, order, orderbookState, resting, consumed):
+        """Matches a limit order in a state according to FILL_REALISTIC.
+
+        resting: whether the order was placed in an earlier state, in which
+            case fills happen at the limit price rather than the book prices.
+        consumed: {price: qty} already used in this matching period; updated.
+        """
+        if order.getSide() == OrderSide.BUY:
+            bookSide = orderbookState.getSellers()
+        else:
+            bookSide = orderbookState.getBuyers()
+
+        trades = []
+        remaining = order.getCty()
+        orderPrice = order.getPrice()
+        for p in bookSide:
+            if remaining <= 0.0:
+                break
+            price = p.getPrice()
+            if order.getSide() == OrderSide.BUY and price > orderPrice:
+                break
+            if order.getSide() == OrderSide.SELL and price < orderPrice:
+                break
+            available = p.getQty() - consumed.get(price, 0.0)
+            if available <= 0.0:
+                continue
+            qty = min(available, remaining)
+            consumed[price] = consumed.get(price, 0.0) + qty
+            remaining = remaining - qty
+            trades.append(
+                Trade(
+                    orderSide=order.getSide(),
+                    orderType=OrderType.LIMIT,
+                    cty=qty,
+                    price=orderPrice if resting else price,
+                    timestamp=orderbookState.getTimestamp(),
+                )
+            )
+        return trades
+
     def matchMarketOrder(self, order, orderbookState):
         """
         Matches an within an order book state.
@@ -247,6 +301,7 @@ class MatchEngine(object):
         i = self.index
         remaining = order.getCty()
         trades = []
+        consumed = {}  # liquidity used in this period, for FILL_REALISTIC
 
         # Cache start state timestamp for time calculations
         start_state = self.orderbook.getState(self.index)
@@ -268,7 +323,18 @@ class MatchEngine(object):
                     logging.debug("Time delta consumed, stop matching.\n")
                     break
 
-            if order.getType() == OrderType.LIMIT:
+            if (
+                order.getType() in (OrderType.LIMIT, OrderType.LIMIT_T_MARKET)
+                and self.fillModel == FILL_REALISTIC
+            ):
+                if order.getType() == OrderType.LIMIT_T_MARKET and seconds is None:
+                    raise Exception(
+                        str(OrderType.LIMIT_T_MARKET) + " requires a time limit."
+                    )
+                counterTrades = self.matchLimitOrderRealistic(
+                    order, orderbookState, resting=i != self.index, consumed=consumed
+                )
+            elif order.getType() == OrderType.LIMIT:
                 counterTrades = self.matchLimitOrder(order, orderbookState)
             elif order.getType() == OrderType.MARKET:
                 counterTrades = self.matchMarketOrder(order, orderbookState)

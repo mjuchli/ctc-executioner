@@ -1,0 +1,110 @@
+"""Job queue tests with real job processes. Run: python -m pytest ctc_app/tests"""
+
+import os
+import time
+
+import psutil
+import pytest
+
+from ctc_app.core import jobs
+from ctc_app.core.config import RunConfig
+from ctc_app.core.worker import EVALUATE, JOB_FILE, TRAIN, Job
+from ctc_app.core.runs import Run
+
+TEST_FILE = "data/events/ob-test.tsv"
+TRAIN_FILE = "data/events/ob-train.tsv"
+
+
+def config(name, episodes=20):
+    cfg = RunConfig(name=name)
+    cfg.data.train_files = [TRAIN_FILE]
+    cfg.data.test_files = [TEST_FILE]
+    cfg.eval.episodes = episodes
+    cfg.train.episodes = 100_000  # long enough to still be running when stopped
+    cfg.train.lstm_units = 16
+    return cfg
+
+
+def run_until(manager, condition, timeout=120):
+    t = time.time()
+    events = []
+    while not condition() and time.time() - t < timeout:
+        events += manager.tick()
+        time.sleep(0.05)
+    assert condition(), "timed out"
+    return events
+
+
+def test_queue_runs_jobs_in_order_one_at_a_time(tmp_path):
+    m = jobs.JobManager(runs_root=str(tmp_path), max_parallel=1)
+    a = m.submit(EVALUATE, config("a"))
+    b = m.submit(EVALUATE, config("b"))
+    c = m.submit(EVALUATE, config("c"))
+    m.stop(c)  # cancel while queued
+    m.tick()
+    assert a.status == jobs.RUNNING and b.status == jobs.QUEUED and c.status == jobs.CANCELLED
+    events = run_until(m, lambda: a.status in jobs.DONE and b.status in jobs.DONE)
+    assert a.status == jobs.FINISHED and b.status == jobs.FINISHED
+    started = [e.id for e, ev in events if ev["type"] == "started"]
+    assert started == [b.id]  # a was started by the first tick
+    assert a.ended <= b.started
+    assert c.run is None  # never started
+    for entry in (a, b):
+        assert entry.eval_result is not None
+        assert not os.path.exists(entry.run.file(JOB_FILE))
+
+
+def test_force_stop_ends_the_process(tmp_path):
+    m = jobs.JobManager(runs_root=str(tmp_path))
+    e = m.submit(TRAIN, config("long"))
+    run_until(m, lambda: len(e.train_records) >= 3)
+    pid = e.pid
+    assert os.path.exists(e.run.file(JOB_FILE))
+    assert e.usage() is not None
+    m.force_stop(e)
+    assert e.status == jobs.KILLED
+    assert not psutil.pid_exists(pid) or psutil.Process(pid).status() == psutil.STATUS_ZOMBIE
+    assert not os.path.exists(e.run.file(JOB_FILE))
+    assert len(Run(e.run.path).train_episodes()) >= 3  # recorded episodes are kept
+
+
+def test_graceful_stop_saves_the_model(tmp_path):
+    m = jobs.JobManager(runs_root=str(tmp_path))
+    e = m.submit(TRAIN, config("graceful"))
+    run_until(m, lambda: len(e.train_records) >= 3)
+    m.stop(e)
+    assert e.status == jobs.STOPPING
+    run_until(m, lambda: e.status in jobs.DONE)
+    assert e.status == jobs.STOPPED
+    assert e.run.has_model()
+
+
+def test_jobs_of_an_earlier_session_are_found_and_killed(tmp_path):
+    cfg = config("orphan")
+    run = Run.create(cfg, root=str(tmp_path))
+    job = Job(TRAIN, cfg.to_dict(), run.path)  # started outside any manager
+    job.start()
+    try:
+        t = time.time()
+        while not os.path.exists(run.file(JOB_FILE)) and time.time() - t < 30:
+            time.sleep(0.05)
+        # A stale job file of a process that no longer exists is cleaned up.
+        stale = Run.create(config("stale"), root=str(tmp_path))
+        with open(stale.file(JOB_FILE), "w") as f:
+            f.write('{"pid": 999999, "kind": "train"}')
+
+        m = jobs.JobManager(runs_root=str(tmp_path))
+        found = m.scan_orphans()
+        assert [e.pid for e in found] == [job.process.pid]
+        assert found[0].status == jobs.ORPHANED
+        assert not os.path.exists(stale.file(JOB_FILE))
+        assert m.scan_orphans() == []  # not added twice
+
+        pid = job.process.pid
+        m.force_stop(found[0])
+        # (Here the orphan is our own child, which psutil reaps, so
+        # multiprocessing cannot report its exit; check the pid instead.)
+        assert not psutil.pid_exists(pid)
+        assert found[0].status == jobs.KILLED
+    finally:
+        job.kill()

@@ -1,0 +1,214 @@
+"""Training and evaluation.
+
+Both report progress through emit(event), where an event is a plain dict
+with a "type" key, so they can run in a worker process, a script or a test.
+
+Events:
+    {"type": "log", "message": str}
+    {"type": "train_episode", "record": episode record + episode/timesteps/epsilon/loss}
+    {"type": "train_done", "episodes": int, "model_path": str, "stopped": bool}
+    {"type": "eval_progress", "done": int, "total": int}
+    {"type": "eval_done", "result": {"summary", "comparisons", "records", ...}}
+"""
+
+import random
+import time
+
+import numpy as np
+import torch
+from stable_baselines3 import DQN
+from stable_baselines3.common.callbacks import BaseCallback
+from stable_baselines3.common.vec_env import DummyVecEnv
+from stable_baselines3.dqn.policies import DQNPolicy
+
+from ctc_app.core import stats
+from ctc_app.core.datasets import load_book, sample_episode_starts
+from ctc_app.core.episodes import (
+    AGENT,
+    MARKET_NOW,
+    EpisodeRecorder,
+    FixedLevelPolicy,
+    ModelPolicy,
+    RandomPolicy,
+    make_env,
+    run_episode,
+    run_market_now,
+)
+from ctc_executioner.agent_utils.sb3_policy import LSTMFeatureExtractor
+
+
+def load_books(files, emit):
+    books = {}
+    for path in files:
+        emit({"type": "log", "message": "Loading %s ..." % path})
+        books[path] = load_book(path)
+    return books
+
+
+def policy_kwargs(train_cfg):
+    return {
+        "features_extractor_class": LSTMFeatureExtractor,
+        "features_extractor_kwargs": {"features_dim": train_cfg.lstm_units},
+    }
+
+
+def load_model(path, train_cfg, env=None):
+    return DQN.load(
+        path,
+        env=env,
+        custom_objects={"policy_class": DQNPolicy, "policy_kwargs": policy_kwargs(train_cfg)},
+    )
+
+
+class _TrainProgress(BaseCallback):
+    def __init__(self, recorder, episodes, emit, run, should_stop):
+        super().__init__()
+        self.recorder = recorder
+        self.episodes = episodes
+        self.emit = emit
+        self.run = run
+        self.should_stop = should_stop
+        self.done = 0
+        self.stopped = False
+        self.t0 = time.time()
+
+    def _on_step(self):
+        for record in self.recorder.completed:
+            self.done += 1
+            loss = self.model.logger.name_to_value.get("train/loss")
+            record.update(
+                episode=self.done,
+                timesteps=int(self.num_timesteps),
+                epsilon=float(self.model.exploration_rate),
+                loss=None if loss is None else float(loss),
+                elapsed_s=time.time() - self.t0,
+            )
+            if self.run is not None:
+                self.run.append_train_episode(record)
+            self.emit({"type": "train_episode", "record": record})
+        self.recorder.completed.clear()
+        if self.done >= self.episodes:
+            return False
+        if self.should_stop():
+            self.stopped = True
+            return False
+        return True
+
+
+def train(cfg, run, emit, should_stop=lambda: False):
+    """Trains a DQN agent on cfg.data.train_files and saves it to the run."""
+    t = cfg.train
+    random.seed(t.seed)
+    np.random.seed(t.seed)
+    torch.manual_seed(t.seed)
+    books = load_books(cfg.data.train_files, emit)
+
+    env = make_env(cfg.env)
+    recorder = EpisodeRecorder(env, books, cfg.env, AGENT, np.random.default_rng(t.seed))
+    vec_env = DummyVecEnv([lambda: recorder])
+
+    if t.init_model:
+        emit({"type": "log", "message": "Continuing training from %s" % t.init_model})
+        model = load_model(t.init_model, t, env=vec_env)
+    else:
+        model = DQN(
+            DQNPolicy,
+            vec_env,
+            learning_rate=t.learning_rate,
+            buffer_size=t.buffer_size,
+            learning_starts=t.learning_starts,
+            batch_size=t.batch_size,
+            tau=t.tau,
+            gamma=t.gamma,
+            train_freq=(t.train_freq, "step"),
+            gradient_steps=t.gradient_steps,
+            target_update_interval=t.target_update_interval,
+            exploration_fraction=t.exploration_fraction,
+            exploration_initial_eps=t.exploration_initial,
+            exploration_final_eps=t.exploration_final,
+            policy_kwargs=policy_kwargs(t),
+            seed=t.seed,
+            verbose=0,
+        )
+
+    # Training stops after cfg.train.episodes episodes. SB3 counts steps, so
+    # learn() gets the most steps these episodes can take; the exploration
+    # schedule (a fraction of total steps) refers to this number.
+    steps_per_episode = cfg.env.horizon // cfg.env.step_seconds + 1
+    total_timesteps = t.episodes * steps_per_episode
+    emit({
+        "type": "log",
+        "message": "Training %d episodes (at most %d steps) on %d file(s)."
+        % (t.episodes, total_timesteps, len(books)),
+    })
+    progress = _TrainProgress(recorder, t.episodes, emit, run, should_stop)
+    # log_interval=None: never dump (and clear) the logger, so the latest
+    # loss is always readable by the progress callback.
+    model.learn(total_timesteps=total_timesteps, callback=progress, log_interval=None)
+
+    model_path = run.model_path if run is not None else None
+    if model_path:
+        model.save(model_path)
+        emit({"type": "log", "message": "Saved model to %s" % model_path})
+    emit({"type": "train_done", "episodes": progress.done, "model_path": model_path, "stopped": progress.stopped})
+    return model
+
+
+def evaluate(cfg, run, emit, model=None, should_stop=lambda: False):
+    """Runs the agent (if given) and all baselines on the same episodes drawn
+    from cfg.data.test_files."""
+    e = cfg.eval
+    books = load_books(cfg.data.test_files, emit)
+    env = make_env(cfg.env)
+    rng = np.random.default_rng(e.seed)
+    starts = sample_episode_starts(books, cfg.env.horizon, cfg.env.lookback, e.episodes, rng)
+
+    policies = []
+    for level in e.limit_levels:
+        if level in env.levels:
+            policies.append(FixedLevelPolicy(level, cfg.env.side))
+        else:
+            emit({"type": "log", "message": "Skipping baseline level %d: not a selectable level." % level})
+    if e.include_random:
+        policies.append(RandomPolicy(e.seed))
+    if model is not None:
+        policies.append(ModelPolicy(model))
+
+    names = [MARKET_NOW] + [p.name for p in policies]
+    records = {name: [] for name in names}
+    emit({"type": "log", "message": "Evaluating %d strategies on %d episodes." % (len(names), len(starts))})
+    stopped = False
+    for n, (key, index) in enumerate(starts):
+        if should_stop():
+            stopped = True
+            break
+        book = books[key]
+        records[MARKET_NOW].append(run_market_now(key, book, index, cfg.env))
+        for policy in policies:
+            records[policy.name].append(run_episode(env, policy, key, book, index, cfg.env))
+        if (n + 1) % 5 == 0 or n + 1 == len(starts):
+            emit({"type": "eval_progress", "done": n + 1, "total": len(starts)})
+
+    summary = {name: stats.summarize(records[name]) for name in names}
+    result = {
+        "strategies": names,
+        "baseline": MARKET_NOW,
+        "stopped": stopped,
+        "summary": summary,
+        "comparisons": {
+            name: stats.compare(records[name], records[MARKET_NOW]) for name in names if name != MARKET_NOW
+        },
+        "records": records,
+    }
+    # Beating a market order is easy (it pays the spread), so the agent is
+    # also compared with the best baseline. The best one is picked on this
+    # evaluation, which slightly favours the baseline.
+    baselines = [name for name in names if name != AGENT]
+    if AGENT in records and baselines and records[AGENT]:
+        best = max(baselines, key=lambda name: summary[name]["quality_mean"])
+        result["best_baseline"] = best
+        result["agent_vs_best"] = stats.compare(records[AGENT], records[best])
+    if run is not None:
+        run.save_eval(result)
+    emit({"type": "eval_done", "result": result})
+    return result
