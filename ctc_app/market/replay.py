@@ -33,7 +33,7 @@ import pyarrow.parquet as pq
 
 from ctc_app.market import storage
 
-CACHE_VERSION = 1
+CACHE_VERSION = 2  # 2: snapshots with a new timestamp always replace the book; finished snapshots are valid
 
 
 def _hour_start_us(path):
@@ -65,7 +65,8 @@ def _warmup_files(venue, symbol, start_us, max_hours=48):
 
 def coverage(venue, symbol, kind="book"):
     """[(start_us, end_us)] of contiguous hours with data."""
-    hours = sorted(_hour_start_us(f) for f in storage.hour_files(venue, symbol, kind))
+    # An hour can consist of several files (chunks written by the collector).
+    hours = sorted({_hour_start_us(f) for f in storage.hour_files(venue, symbol, kind)})
     ranges = []
     for h in hours:
         if ranges and ranges[-1][1] == h:
@@ -116,6 +117,7 @@ def build(venue, symbol, start_us, end_us, interval_ms=1000, depth=50, max_stale
 
     bids, asks = {}, {}
     in_snapshot = False
+    snapshot_ts = None
     last_event = None
     k = 0  # next sample index
     stale_us = max_staleness_s * 1_000_000
@@ -134,7 +136,9 @@ def build(venue, symbol, start_us, end_us, interval_ms=1000, depth=50, max_stale
         mm["bid_sz"][rows, : len(bs)] = bs
         mm["ask_px"][rows, : len(ap)] = ap
         mm["ask_sz"][rows, : len(as_)] = as_
-        ok = bool(bp) and bool(ap) and bp[0] < ap[0] and not in_snapshot
+        # Rows of one snapshot share a timestamp and samples are only taken
+        # between timestamps, so a sample never sees half a snapshot.
+        ok = bool(bp) and bool(ap) and bp[0] < ap[0]
         if ok and last_event is not None:
             # Only samples within max_staleness of the last event are valid.
             sample_ts = ts[rows]
@@ -158,11 +162,15 @@ def build(venue, symbol, start_us, end_us, interval_ms=1000, depth=50, max_stale
                 emit(min(u, n))
             if t_us >= end_us:
                 break
-            if s and not in_snapshot:
-                bids.clear()
-                asks.clear()
+            if s:
+                # A new snapshot (after updates, or a snapshot with another
+                # timestamp right after the previous one) replaces the book.
+                if not in_snapshot or t_us != snapshot_ts:
+                    bids.clear()
+                    asks.clear()
+                    snapshot_ts = t_us
                 in_snapshot = True
-            elif not s:
+            else:
                 in_snapshot = False
             side = bids if b else asks
             if a == 0.0:

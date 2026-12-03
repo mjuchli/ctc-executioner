@@ -170,6 +170,49 @@ Never delete run folders by pattern in the project's `runs/`.
 
 ## Log
 
+### 2026-12-04 — Paper trading designed (not started)
+
+- Design added to `docs/DESIGN_MARKET_DATA.md` ("Paper trading"): collector as
+  hub with a local live stream, paper sessions = backtest loop in real time
+  with shadow baselines, PaperBroker with trade-based fills for resting
+  orders, sim-vs-live comparison on the recorded episodes, later a ccxt
+  broker. User asked not to start implementing yet; three open decisions are
+  listed in the design doc.
+- Also still open from earlier: chart changes in the Training tab (ε and loss
+  in separate charts, an "expected − actual" gap line, reading guide) — the
+  user had not confirmed them.
+
+### 2026-12-04 — Live Bitfinex collection (adapter pattern)
+
+- `ctc_app/venues/`: `base.py` (MarketDataSource, Broker interface (not yet
+  implemented), BookState, Trade, Instrument), `ccxt_venue.py`
+  (`CcxtMarketDataSource` for every ccxt.pro venue + `VENUE_PROFILES` for
+  quirks, e.g. Bitfinex depths 25/100), `__init__.get_source(venue)` with an
+  `ADAPTERS` registry for non-ccxt adapters. Bitfinex books have no exchange
+  timestamp (local time is used); first trade batch repeats recent trades
+  (deduplicated by id).
+- `ctc_app/market/collector.py` (`python -m ctc_app.market.collector`):
+  BookDiffer (state → changed levels, removals as 0), snapshots at start,
+  every 60 s and after reconnects, chunk files `<HH>_<MMSS>.parquet` written
+  atomically every flush (60 s), status.json + collector.json (pid), backoff
+  reconnects, SIGTERM/Ctrl+C stop with a final flush.
+- **Replay fix** (cache version 2): a snapshot with a new timestamp always
+  replaces the book (back-to-back snapshots left stale levels before), and a
+  finished snapshot is a valid book (samples after a snapshot were invalid
+  until the next update). `replay.coverage` dedups hours (chunks).
+- `collector_control.py`: start (detached process, survives the app),
+  running_pid (pid file + psutil cmdline check), stop (SIGTERM), describe.
+  Data panel → Market data → "Live collection" (venue, pair, depth from the
+  profile, Start/Stop, status every 2 s); periods follow the data when they
+  lie outside it; suggested split rounds to minutes.
+- Tests `ctc_app/tests/test_collector.py`: fake adapter → collector → replay
+  reproduces the books exactly (size changes, new levels, levels leaving the
+  depth, removed best ask, simulated disconnect) + trades. 65 tests pass.
+- Live: 3 min Bitfinex BTC/USD (2026-12-03 23:06–23:09 UTC, kept in
+  data/market): 2,848 book updates (~16/s), 138 trades, 0 reconnects;
+  replay 165/165 samples valid, spread median 4.3 bps (Nov: 0.8).
+- Known limit: "Available" is per whole hour (hour of the chunk files).
+
 ### 2026-12-03 — Tuning study 2 (bps reward) and new defaults
 
 - 36 runs (synthetic Oscillating, 6,000 episodes, seeds 0/1, lr {1e-3, 5e-4,

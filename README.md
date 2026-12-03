@@ -143,8 +143,23 @@ python -m ctc_app.market.tardis --venue bitfinex --symbol BTC/USD --tardis-symbo
 The import streams and is resumable (finished days are skipped). One Bitfinex BTC/USD day is about
 11 M book events and 75 MB on disk, imported in a few seconds.
 
-Live collection (Bitfinex/Kraken via `ccxt`), trade backfill and paper trading are designed in
-[`docs/DESIGN_MARKET_DATA.md`](docs/DESIGN_MARKET_DATA.md) and not implemented yet.
+### Collect live data
+
+Start it in the app (**Data → Market data → Live collection → Start collecting**) or from a terminal:
+
+```bash
+python -m ctc_app.market.collector --venue bitfinex --symbol BTC/USD --depth 100
+```
+
+The collector records the order book (as changes per price level, with a full snapshot every minute and
+after reconnects) and trades into `data/market` in the same format as imported history, so collected periods
+show up under "Available" in the Data panel. It runs as its own process and keeps going when the app is
+closed; the app shows its status and can stop it. Exchanges are accessed through adapters
+(`ctc_app/venues`): one generic adapter for every venue `ccxt` supports plus small per-venue profiles, so other
+exchanges can be added without touching the rest of the app.
+
+Trade backfill and paper trading are designed in [`docs/DESIGN_MARKET_DATA.md`](docs/DESIGN_MARKET_DATA.md)
+and not implemented yet.
 
 ## Tests
 

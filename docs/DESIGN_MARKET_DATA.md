@@ -221,6 +221,65 @@ later.
 - Env gets the instrument (tick size, lot size) and **price levels in ticks
   or bps** instead of $0.10.
 
+### Paper trading (design, 2026-12-04; not implemented)
+
+Status of the prerequisites: venue adapters (`ctc_app/venues`) and the live
+collector (`ctc_app/market/collector.py`) are implemented; the `Broker`
+interface is defined in `venues/base.py` but not implemented.
+
+```
+Bitfinex ──WebSocket──► Collector (adapter) ──► Parquet files       (recording)
+                            │
+                            └── local live stream (this machine)
+                                      │
+                         ┌────────────┴─────────────┐
+                         ▼                          ▼
+                 Paper session A              Paper session B …
+          live book → features → model → order → PaperBroker (simulated fills)
+                         │
+                         ▼
+                 run folder: episodes, orders, fills (same format as backtests)
+```
+
+1. **Live stream from the collector.** The collector also publishes its book
+   states and trades on a local socket (e.g. a Unix socket or localhost TCP;
+   address in collector.json). Paper sessions subscribe; one exchange
+   connection serves everything, and sessions can start/stop without
+   interrupting the recording. A session starts a collector if none runs.
+2. **Paper session = the backtest loop in real time.** A live book keeps a
+   rolling window of resampled states (same sampling as replay.py), features
+   via `features.book_features`, the run's model (locked settings) decides
+   every decision interval, episodes start on a schedule (e.g. every 5 min).
+   **Shadow baselines**: paper orders do not affect the market, so the agent
+   and all fixed strategies trade the same live episodes → paired comparison
+   and the existing Evaluation view (verdict, CIs, replay) apply unchanged.
+3. **PaperBroker** (implements `Broker`): marketable orders fill against the
+   live book (as in the simulator); a resting passive order fills only when
+   real trades print at or through its price, after the volume queued ahead of
+   it at that price has traded (stricter than the book-only rule; possible
+   because trades are recorded). Record both fill rules to quantify the
+   difference.
+4. **Sim-vs-live check.** Paper episodes are recorded data, so the same
+   episodes can be re-run in the backtest simulator; comparing both shows how
+   optimistic the simulator is — required before trusting backtests or risking
+   money.
+5. **Real trading later:** replace the PaperBroker by a ccxt broker (tiny
+   sizes first), hard limits, kill switch; the decision loop stays the same.
+
+UI: a "Paper trading" tab (model from a run, venue/pair, side, inventory,
+horizon, episode schedule, Start/Stop, live view of the current episode reusing
+the replay/Agent's view, growing results table); the session also appears in
+the Jobs panel and as a run in the Runs tab.
+
+Implementation order: (1) collector live stream + live book (verify it yields
+the same states as replaying the recorded data), (2) PaperBroker + headless
+paper session (CLI) writing runs, (3) paper-vs-backtest comparison on identical
+data, (4) the Paper trading tab.
+
+Open decisions for the user: episode schedule (every N minutes vs back to
+back); paper fill rule (trade-based recommended, record both); shadow
+baselines (recommended).
+
 ### Path to live trading
 
 1. **Paper trading**: the agent runs on the live stream in real time; a

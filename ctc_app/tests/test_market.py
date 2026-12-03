@@ -203,3 +203,15 @@ def test_synthetic_markets(root):
     a = synthetic.build(2.0, 10.0, 400.0, 3.0, 7, 0, 0.5)
     b = synthetic.build(2.0, 10.0, 400.0, 3.0, 7, 0, 0.5, root=str(root) + "/other")
     assert np.array_equal(np.load(a + "/ask_px.npy"), np.load(b + "/ask_px.npy"))
+
+
+def test_back_to_back_snapshots_replace_the_book(root):
+    write_book([
+        (1.0, True, True, 100, 1), (1.0, True, True, 99, 1), (1.0, True, False, 101, 1),
+        # Next snapshot without any update in between: 99 must disappear.
+        (2.5, True, True, 100, 2), (2.5, True, False, 101, 1),
+    ])
+    a = load(replay.build("test", "X/USD", T0, T0 + 4 * S, interval_ms=1000, depth=3))
+    assert a["valid"][2] and a["bid_px"][2, 0] == 100 and a["bid_px"][2, 1] == 99  # first snapshot, valid
+    assert a["bid_px"][3, 0] == 100 and a["bid_sz"][3, 0] == 2 and np.isnan(a["bid_px"][3, 1])
+    assert a["valid"][3]

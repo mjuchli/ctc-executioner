@@ -4,9 +4,10 @@ available periods, and the training and test periods."""
 import os
 from datetime import datetime, timedelta, timezone
 
-from PySide6.QtCore import QDateTime, Qt, QTimeZone, Signal
+from PySide6.QtCore import QDateTime, Qt, QTimer, QTimeZone, Signal
 from PySide6.QtWidgets import (
     QComboBox,
+    QLineEdit,
     QDateTimeEdit,
     QFormLayout,
     QGroupBox,
@@ -127,6 +128,7 @@ class MarketDataPage(QWidget):
         layout.setContentsMargins(0, 0, 0, 0)
         layout.addLayout(pick)
         layout.addWidget(self.coverage)
+        layout.addWidget(self._live_box())
         layout.addWidget(periods)
         layout.addWidget(sampling)
         layout.addStretch(1)
@@ -136,6 +138,100 @@ class MarketDataPage(QWidget):
             "after that it loads instantly. Times are in UTC."
         ))
         self._ranges = []
+
+    def _live_box(self):
+        """Start/stop live collection (a separate process that keeps running
+        when the app is closed) and show its status."""
+        box = QGroupBox("Live collection")
+        form = QFormLayout(box)
+        self.live_venue = QComboBox()
+        self.live_venue.setEditable(True)
+        self.live_venue.addItems(["bitfinex", "kraken", "bybit", "coinbase", "okx", "binance"])
+        self.live_venue.setToolTip("Any venue ccxt supports; type another name if it is not listed.")
+        self.live_symbol = QLineEdit("BTC/USD")
+        self.live_depth = QComboBox()
+        self.live_venue.currentTextChanged.connect(self._live_depths)
+        row = QHBoxLayout()
+        row.addWidget(self.live_venue, 1)
+        row.addWidget(self.live_symbol, 1)
+        row.addWidget(QLabel("depth"))
+        row.addWidget(self.live_depth)
+        form.addRow(row)
+        self.live_start = QPushButton("Start collecting")
+        self.live_stop = QPushButton("Stop")
+        self.live_start.clicked.connect(self._live_start_clicked)
+        self.live_stop.clicked.connect(self._live_stop_clicked)
+        buttons = QHBoxLayout()
+        buttons.addWidget(self.live_start)
+        buttons.addWidget(self.live_stop)
+        buttons.addStretch(1)
+        form.addRow(buttons)
+        self.live_status = QLabel()
+        self.live_status.setWordWrap(True)
+        form.addRow(self.live_status)
+        form.addRow(note("Records the order book and trades continuously into data/market (same format as "
+                         "imported history). It keeps running when the app is closed; new data appears here "
+                         "in chunks every minute."))
+        self._live_depths(self.live_venue.currentText())
+        self._live_timer = QTimer(self)
+        self._live_timer.timeout.connect(self._live_refresh)
+        self._live_timer.start(2000)
+        self._live_refresh()
+        return box
+
+    def _live_depths(self, venue):
+        from ctc_app.venues.ccxt_venue import DEFAULT_PROFILE, VENUE_PROFILES
+
+        depths = VENUE_PROFILES.get(venue.strip().lower(), DEFAULT_PROFILE)["depths"]
+        self.live_depth.clear()
+        self.live_depth.addItems([str(d) for d in depths])
+        self.live_depth.setCurrentText("100" if 100 in depths else str(depths[-1]))
+
+    def _live_key(self):
+        return self.live_venue.currentText().strip().lower(), self.live_symbol.text().strip().upper()
+
+    def _live_refresh(self):
+        from ctc_app.market import collector_control
+
+        venue, symbol = self._live_key()
+        if not venue or not symbol:
+            return
+        running = collector_control.running_pid(venue, symbol) is not None
+        self.live_status.setText(collector_control.describe(venue, symbol))
+        self.live_start.setEnabled(not running)
+        self.live_stop.setEnabled(running)
+        if running:
+            venues = [self.venue.itemText(i) for i in range(self.venue.count())]
+            pairs = [self.symbol.itemText(i) for i in range(self.symbol.count())]
+            listed = venue in venues and (self.venue.currentText() != venue or symbol in pairs)
+            if not listed and symbol in _symbols(venue):
+                self.refresh()  # the collector's first chunks created a new venue / pair
+                if self.venue.findText(venue) >= 0:
+                    self.venue.setCurrentText(venue)
+                    self.symbol.setCurrentText(symbol)
+            elif self.venue.currentText() == venue and self.symbol.currentText() == symbol:
+                self._symbol_changed(symbol)  # new chunks extend the available periods
+
+    def _live_start_clicked(self):
+        from PySide6.QtWidgets import QMessageBox
+
+        from ctc_app.market import collector_control
+
+        venue, symbol = self._live_key()
+        try:
+            collector_control.start(venue, symbol, int(self.live_depth.currentText()))
+        except Exception as e:
+            QMessageBox.warning(self, "Live collection", str(e))
+        QTimer.singleShot(1500, self._live_refresh)
+        QTimer.singleShot(3000, self.refresh)
+
+    def _live_stop_clicked(self):
+        from ctc_app.market import collector_control
+
+        venue, symbol = self._live_key()
+        collector_control.stop(*self._live_key())
+        self._live_refresh()
+        self.refresh()
 
     def refresh(self):
         venue = self.venue.currentText()
@@ -166,25 +262,30 @@ class MarketDataPage(QWidget):
             hours = sum((b - a) / 3.6e9 for a, b in self._ranges)
             lines = ["%s → %s" % (_utc(a).strftime(FORMAT), _utc(b).strftime(FORMAT)) for a, b in self._ranges]
             self.coverage.setText("<b>Available</b> (%.0f h): %s" % (hours, "; ".join(lines)))
+            if not self._periods_inside(self._ranges[0][0], self._ranges[-1][1]):
+                self.suggest_split()  # e.g. no data when the page opened, or another pair
         self.changed.emit()
+
+    def _periods_inside(self, start_us, end_us):
+        """Whether the chosen periods lie within [start_us, end_us]."""
+        edits = (self.train_start, self.train_end, self.test_start, self.test_end)
+        times = [e.dateTime().toSecsSinceEpoch() * 1_000_000 for e in edits]
+        return all(start_us <= t <= end_us for t in times)
 
     def suggest_split(self):
         if not self._ranges:
             return
         start, end = self._ranges[0][0], self._ranges[-1][1]
         cut = start + (end - start) * 7 // 10
-        cut -= cut % 3_600_000_000  # whole hours
+        cut -= cut % 60_000_000  # whole minutes (works for short recordings too)
         self.train_start.set_text(_utc(start).strftime(FORMAT))
         self.train_end.set_text(_utc(cut).strftime(FORMAT))
         self.test_start.set_text(_utc(cut).strftime(FORMAT))
         self.test_end.set_text(_utc(end).strftime(FORMAT))
 
     def set_config(self, d):
-        self.refresh()
-        if d.venue:
-            self.venue.setCurrentText(d.venue)
-        if d.symbol:
-            self.symbol.setCurrentText(d.symbol)
+        # Saved periods first, so that the check against the available data
+        # (in _symbol_changed) replaces them if they do not fit.
         self.interval.setValue(d.interval_ms)
         self.depth.setValue(d.depth)
         if d.train_start and d.train_end and d.test_start and d.test_end:
@@ -192,7 +293,12 @@ class MarketDataPage(QWidget):
             self.train_end.set_text(d.train_end)
             self.test_start.set_text(d.test_start)
             self.test_end.set_text(d.test_end)
-        else:
+        self.refresh()
+        if d.venue:
+            self.venue.setCurrentText(d.venue)
+        if d.symbol:
+            self.symbol.setCurrentText(d.symbol)
+        if self._ranges and not self._periods_inside(self._ranges[0][0], self._ranges[-1][1]):
             self.suggest_split()
 
     def apply_to(self, d):
