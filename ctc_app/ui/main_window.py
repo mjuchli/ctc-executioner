@@ -381,7 +381,9 @@ class MainWindow(QMainWindow):
         cfg.name = "eval-" + run.name
         # Test data and evaluation settings from the panels; the training data
         # of the run stays (for the record).
-        for name in ("source", "folder", "test_files", "venue", "symbol", "test_start", "test_end", "interval_ms", "depth"):
+        for name in ("source", "folder", "test_files", "venue", "symbol", "test_start", "test_end", "interval_ms", "depth",
+                     "syn_trend", "syn_amplitude", "syn_period", "syn_noise", "syn_train_hours", "syn_test_hours",
+                     "syn_seed"):
             setattr(cfg.data, name, getattr(current.data, name))
         cfg.eval = current.eval
         self.start(EVALUATE, cfg=cfg, model_path=run.model_path)

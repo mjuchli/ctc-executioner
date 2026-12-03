@@ -104,12 +104,18 @@ def check_trained_config(trained, cfg, shapes=True):
         then, now = env_then.get(key), getattr(cfg.env, key)
         if then is not None and then != now:
             warnings.append("Trained with %s %s, the settings have %s." % (label, then, now))
+    algorithm_then = trained.get("train", {}).get("algorithm", "DQN")
+    if algorithm_then != cfg.train.algorithm:
+        errors.append("The model was trained with %s, the settings have %s." % (algorithm_then, cfg.train.algorithm))
+    if cfg.train.algorithm == "QR-DQN" and trained.get("train", {}).get("n_quantiles", 50) != cfg.train.n_quantiles:
+        errors.append("The model has %s quantiles, the settings have %d."
+                      % (trained.get("train", {}).get("n_quantiles", 50), cfg.train.n_quantiles))
     units_then = trained.get("train", {}).get("lstm_units")
     if units_then is not None and units_then != cfg.train.lstm_units:
         errors.append("The model has %d LSTM units, the settings have %d." % (units_then, cfg.train.lstm_units))
     source_then = trained.get("data", {}).get("source", "files")
     if source_then != cfg.data.source:
-        warnings.append("Trained on %s, the settings use %s." % (
-            "order book files" if source_then == "files" else "market data",
-            "order book files" if cfg.data.source == "files" else "market data"))
+        names = {"files": "order book files", "market": "market data", "synthetic": "a synthetic market"}
+        warnings.append("Trained on %s, the settings use %s." % (names.get(source_then, source_then),
+                                                                 names.get(cfg.data.source, cfg.data.source)))
     return errors, warnings

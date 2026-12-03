@@ -44,10 +44,13 @@ class TrainingView(QWidget):
         self.quality_plot.addItem(self.quality_points)
         self.quality_plot.addItem(self.quality_mean)
 
-        self.return_plot = style_plot(pg.PlotWidget(), "Reward the agent optimizes (env return)", "return", "episode")
+        self.return_plot = style_plot(pg.PlotWidget(), "Episode return: actual vs expected by the network", "return (bps)", "episode")
         zero_line(self.return_plot)
-        self.return_mean = pg.PlotDataItem(pen=pg.mkPen(color, width=2), name="rolling mean")
+        self.return_mean = pg.PlotDataItem(pen=pg.mkPen(color, width=2), name="actual (rolling mean)")
         self.return_plot.addItem(self.return_mean)
+        self.q_mean = pg.PlotDataItem(pen=pg.mkPen("#0072B2", width=2, style=pg.QtCore.Qt.PenStyle.DashLine),
+                                      name="expected by the network (rolling mean)")
+        self.return_plot.addItem(self.q_mean)
 
         self.explore_plot = style_plot(pg.PlotWidget(), "Exploration ε and training loss", "ε", "episode")
         self.epsilon = pg.PlotDataItem(pen=pg.mkPen("#0072B2", width=2), name="ε (left)")
@@ -88,9 +91,12 @@ class TrainingView(QWidget):
             "<b>Execution quality</b>: average fill price minus the mid price at the episode start (sells; "
             "reversed for buys), in $ per BTC. Higher is better; a market order typically scores minus half the spread "
             "and more. Training episodes include exploration (random actions with probability ε), so they look worse "
-            "than the evaluation. Click a point to replay that episode. The <b>env return</b> is the reward signal "
-            "the agent learns from; if it rises while execution quality does not, the reward does not measure what "
-            "you care about."
+            "than the evaluation. Click a point to replay that episode. <b>Episode return</b>: the reward the agent "
+            "learns from (bps); the dashed line is what the network expected at the episode start. While ε is high "
+            "the actual episodes include random actions, so the expectation is naturally higher; once ε is low, an "
+            "expectation that stays well above the actual return means the network overestimates; if it "
+            "drifts away without bound, training diverges. A rising <b>loss</b> alone is normal while exploration "
+            "decreases."
         ))
 
         self._timer = QTimer(self)
@@ -145,6 +151,8 @@ class TrainingView(QWidget):
         self.quality_mean.setData(x, rolling_mean(q, window))
         self.quality_mean.opts["name"] = "rolling mean (%d)" % window
         self.return_mean.setData(x, rolling_mean([r["env_return"] for r in self.records], window))
+        q_x = np.array([i + 1 for i, r in enumerate(self.records) if r.get("q_estimate") is not None])
+        self.q_mean.setData(q_x, rolling_mean([r["q_estimate"] for r in self.records if r.get("q_estimate") is not None], window))
         self.epsilon.setData(x, [r.get("epsilon") or 0.0 for r in self.records])
         loss_x = np.array([i + 1 for i, r in enumerate(self.records) if r.get("loss") is not None])
         loss_y = rolling_mean([r["loss"] for r in self.records if r.get("loss") is not None], window)

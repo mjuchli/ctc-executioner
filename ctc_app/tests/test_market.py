@@ -175,3 +175,31 @@ def test_array_book_features_match_the_original_orderbook(root):
     # Episode starts only where the whole window is valid.
     for s in book.episodeStarts(horizon=5, lookback=4):
         assert book.valid[s - 4 : s + 7].all()
+
+
+def test_synthetic_markets(root):
+    import math
+
+    from ctc_app.core.config import RunConfig
+    from ctc_app.core.datasets import load_book, parse_synthetic_key
+    from ctc_app.market import synthetic
+
+    d = RunConfig().data
+    d.source, d.syn_trend, d.syn_amplitude, d.syn_period, d.syn_noise = "synthetic", 2.0, 10.0, 400.0, 0.0
+    train, test = load_book(d.train_keys()[0]), load_book(d.test_keys()[0])
+    assert train.n == 3 * 3600 and test.n == 3600 and train.valid.all()
+    # Mid follows trend + wave (best ask rounded to a tick, one-tick spread).
+    for k in (0, 123, 5000):
+        t = k
+        expected = 10000.0 * (1 + 1e-4 * (2.0 * t / 100 + 10.0 * math.sin(2 * math.pi * t / 400)))
+        assert abs(train.ask_px[k, 0] - expected) <= 0.05 + 1e-9
+        assert train.ask_px[k, 0] - train.bid_px[k, 0] == pytest.approx(0.1)
+    # The test part continues the same path after the training part.
+    _, _, _, _, _, start_s, _ = parse_synthetic_key(d.test_keys()[0])
+    assert start_s == 3 * 3600 + synthetic.GAP_S
+    assert test.ts[0] == train.ts[0] + start_s * 1_000_000
+    # Same key, same market (noise is seeded).
+    d.syn_noise = 3.0
+    a = synthetic.build(2.0, 10.0, 400.0, 3.0, 7, 0, 0.5)
+    b = synthetic.build(2.0, 10.0, 400.0, 3.0, 7, 0, 0.5, root=str(root) + "/other")
+    assert np.array_equal(np.load(a + "/ask_px.npy"), np.load(b + "/ask_px.npy"))

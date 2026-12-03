@@ -19,7 +19,7 @@ from ctc_app.core.datasets import display_name
 from ctc_app.core.runs import list_runs
 from ctc_app.ui.common import fmt, note
 
-COLUMNS = ["Run", "Training data", "Test data", "Trained episodes", "Model", "Agent vs best baseline $/BTC", "Fill model"]
+COLUMNS = ["Run", "Algorithm", "Training data", "Test data", "Trained episodes", "Model", "Agent vs best baseline $/BTC", "Fill model"]
 
 
 class RunsView(QWidget):
@@ -92,6 +92,7 @@ class RunsView(QWidget):
                 vs = "baselines only"
             values = [
                 run.name,
+                cfg.train.algorithm if cfg else "?",
                 ", ".join(display_name(k) for k in cfg.data.train_keys()) if cfg else "?",
                 ", ".join(display_name(k) for k in cfg.data.test_keys()) if cfg else "?",
                 "{:,}".format(episodes),
@@ -101,7 +102,7 @@ class RunsView(QWidget):
             ]
             for col, v in enumerate(values):
                 item = QTableWidgetItem(v)
-                if col in (3, 5):
+                if col in (4, 6):
                     item.setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
                 self.table.setItem(row, col, item)
 

@@ -33,6 +33,7 @@ def scan_folder(folder):
 _books = {}
 
 MARKET_PREFIX = "market:"
+SYNTHETIC_PREFIX = "synthetic:"
 
 
 def market_key(venue, symbol, start, end, interval_ms, depth):
@@ -52,7 +53,21 @@ def utc_us(text):
     return int(t.timestamp()) * 1_000_000
 
 
+def synthetic_key(trend, amplitude, period, noise, seed, start_s, hours):
+    """Dataset key of a synthetic market part (see ctc_app.market.synthetic)."""
+    return SYNTHETIC_PREFIX + "|".join(str(v) for v in (trend, amplitude, period, noise, seed, start_s, hours))
+
+
+def parse_synthetic_key(key):
+    trend, amplitude, period, noise, seed, start_s, hours = key[len(SYNTHETIC_PREFIX):].split("|")
+    return float(trend), float(amplitude), float(period), float(noise), int(seed), int(start_s), float(hours)
+
+
 def display_name(key):
+    if key.startswith(SYNTHETIC_PREFIX):
+        trend, amplitude, period, noise, seed, start_s, hours = parse_synthetic_key(key)
+        return "synthetic (trend %g, wave ±%g bps / %g s, noise %g, seed %d), %g h from %g h" % (
+            trend, amplitude, period, noise, seed, hours, start_s / 3600)
     if key.startswith(MARKET_PREFIX):
         venue, symbol, start, end, interval_ms, _ = parse_market_key(key)
         return "%s %s %s → %s" % (venue, symbol, start, end)
@@ -66,8 +81,14 @@ def load_book(path, progress=None):
     disk. Market data keys: the replay cache is built on first use (streamed,
     see ctc_app.market.replay) and memory-mapped afterwards.
     """
-    key = path if path.startswith(MARKET_PREFIX) else os.path.abspath(path)
+    key = path if path.startswith((MARKET_PREFIX, SYNTHETIC_PREFIX)) else os.path.abspath(path)
     book = _books.get(key)
+    if book is None and key.startswith(SYNTHETIC_PREFIX):
+        from ctc_app.market import synthetic
+        from ctc_app.market.book import ArrayOrderbook
+
+        book = ArrayOrderbook(synthetic.build(*parse_synthetic_key(key)))
+        _books[key] = book
     if book is None:
         if key.startswith(MARKET_PREFIX):
             from ctc_app.market import replay

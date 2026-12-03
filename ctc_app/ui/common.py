@@ -99,7 +99,7 @@ def short_name(name):
     passive", "at bid", "Market now"."""
     import re
 
-    fixed = {"Market order now": "Market now", "Random levels": "Random", "Agent (DQN)": "Agent"}
+    fixed = {"Market order now": "Market now", "Random levels": "Random"}
     if name in fixed:
         return fixed[name]
     m = re.match(r"(?:Buy|Sell) (\S+(?: bps)?) (?:above|below) \w+, then market \((passive|aggressive)\)", name)

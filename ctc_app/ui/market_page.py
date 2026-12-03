@@ -27,7 +27,9 @@ FORMAT = "%Y-%m-%d %H:%M"
 def _venues():
     if not os.path.isdir(storage.ROOT):
         return []
-    return sorted(d for d in os.listdir(storage.ROOT) if os.path.isdir(os.path.join(storage.ROOT, d)))
+    # "synthetic" holds generated markets (Synthetic market source), not a venue.
+    return sorted(d for d in os.listdir(storage.ROOT)
+                  if os.path.isdir(os.path.join(storage.ROOT, d)) and d != "synthetic")
 
 
 def _symbols(venue):

@@ -152,18 +152,19 @@ class EvaluationView(QWidget):
         else:
             best = result.get("best_baseline")
             c = result.get("agent_vs_best")
+            algorithm = result.get("algorithm") or "DQN"
             if c and c["diff_mean"] is not None:
                 diff = "%s ± %s $/BTC" % (fmt(c["diff_mean"], 2, True), fmt(c["diff_ci"], 2))
                 if c["significant"] and c["diff_mean"] > 0:
-                    lines.append("<span style='color:#009E73'>✔ The agent beat the best baseline (%s) by %s</span>, "
-                                 "better in %s of %s." % (best, diff, fmt_pct(c["win_rate"]), sample))
+                    lines.append("<span style='color:#009E73'>✔ The agent (%s) beat the best baseline (%s) by %s</span>, "
+                                 "better in %s of %s." % (algorithm, best, diff, fmt_pct(c["win_rate"]), sample))
                 elif c["significant"]:
-                    lines.append("<span style='color:#D55E00'>✖ The agent was worse than the best baseline (%s): %s</span>, "
-                                 "better in only %s of %s." % (best, diff, fmt_pct(c["win_rate"]), sample))
+                    lines.append("<span style='color:#D55E00'>✖ The agent (%s) was worse than the best baseline (%s): %s</span>, "
+                                 "better in only %s of %s." % (algorithm, best, diff, fmt_pct(c["win_rate"]), sample))
                 else:
-                    lines.append("≈ No significant difference between the agent and the best baseline (%s): %s over %s. "
+                    lines.append("≈ No significant difference between the agent (%s) and the best baseline (%s): %s over %s. "
                                  "Differences smaller than about %s $/BTC cannot be detected with this much test data."
-                                 % (best, diff, sample, fmt(c["diff_ci"], 2)))
+                                 % (algorithm, best, diff, sample, fmt(c["diff_ci"], 2)))
             m = result["comparisons"].get(AGENT)
             if m:
                 lines.append("<small>vs market order now: %s $/BTC, better in %s of episodes.</small>"

@@ -16,10 +16,9 @@ import time
 
 import numpy as np
 import torch
-from stable_baselines3 import DQN
+from ctc_app.core.algorithms import ALGORITHMS
 from stable_baselines3.common.callbacks import BaseCallback
 from stable_baselines3.common.vec_env import DummyVecEnv
-from stable_baselines3.dqn.policies import DQNPolicy
 
 from ctc_app.core import stats
 from ctc_app.core.datasets import display_name, load_book, sample_episode_starts
@@ -46,10 +45,13 @@ def load_books(keys, emit):
 
 
 def policy_kwargs(train_cfg):
-    return {
+    kwargs = {
         "features_extractor_class": LSTMFeatureExtractor,
         "features_extractor_kwargs": {"features_dim": train_cfg.lstm_units},
     }
+    if train_cfg.algorithm == "QR-DQN":
+        kwargs["n_quantiles"] = train_cfg.n_quantiles
+    return kwargs
 
 
 def resolve_device(device, emit=lambda e: None):
@@ -64,7 +66,8 @@ def load_model(path, train_cfg, env=None, apply_training_settings=False):
     """Loads a saved model. With apply_training_settings (continuing
     training), the learning settings of train_cfg replace the saved ones;
     the network itself (and its size) is what was saved."""
-    custom = {"policy_class": DQNPolicy, "policy_kwargs": policy_kwargs(train_cfg)}
+    model_class, policy_class = ALGORITHMS[train_cfg.algorithm]
+    custom = {"policy_class": policy_class, "policy_kwargs": policy_kwargs(train_cfg)}
     if apply_training_settings:
         t = train_cfg
         custom.update(
@@ -81,12 +84,25 @@ def load_model(path, train_cfg, env=None, apply_training_settings=False):
             exploration_initial_eps=t.exploration_initial,
             exploration_final_eps=t.exploration_final,
         )
-    model = DQN.load(path, env=env, custom_objects=custom, device=resolve_device(train_cfg.device))
+    model = model_class.load(path, env=env, custom_objects=custom, device=resolve_device(train_cfg.device))
     if apply_training_settings:
         # Otherwise the first step still uses the saved value: SB3 updates
         # the rate only after a step.
         model.exploration_rate = train_cfg.exploration_initial
     return model
+
+
+def expected_return(model, obs):
+    """What the network expects from this state if it acts greedily: the value
+    of the best action (for QR-DQN the mean of its quantiles). Compared with
+    the actual episode return, it shows over- or underestimation."""
+    with torch.no_grad():
+        obs_t = model.policy.obs_to_tensor(obs)[0]
+        if hasattr(model.policy, "quantile_net"):
+            values = model.policy.quantile_net(obs_t).mean(dim=1)  # (1, actions)
+        else:
+            values = model.policy.q_net(obs_t)  # (1, actions)
+        return float(values.max())
 
 
 class _TrainProgress(BaseCallback):
@@ -102,7 +118,7 @@ class _TrainProgress(BaseCallback):
         self.t0 = time.time()
 
     def _on_step(self):
-        for record in self.recorder.completed:
+        for record, first_obs in zip(self.recorder.completed, self.recorder.completed_first_obs):
             self.done += 1
             loss = self.model.logger.name_to_value.get("train/loss")
             record.update(
@@ -111,11 +127,13 @@ class _TrainProgress(BaseCallback):
                 epsilon=float(self.model.exploration_rate),
                 loss=None if loss is None else float(loss),
                 elapsed_s=time.time() - self.t0,
+                q_estimate=expected_return(self.model, first_obs),
             )
             if self.run is not None:
                 self.run.append_train_episode(record)
             self.emit({"type": "train_episode", "record": record})
         self.recorder.completed.clear()
+        self.recorder.completed_first_obs.clear()
         if self.done >= self.episodes:
             return False
         if self.should_stop():
@@ -149,8 +167,9 @@ def train(cfg, run, emit, should_stop=lambda: False):
         emit({"type": "log", "message": "Continuing training from %s" % t.init_model})
         model = load_model(t.init_model, t, env=vec_env, apply_training_settings=True)
     else:
-        model = DQN(
-            DQNPolicy,
+        model_class, policy_class = ALGORITHMS[t.algorithm]
+        model = model_class(
+            policy_class,
             vec_env,
             learning_rate=t.learning_rate,
             buffer_size=t.buffer_size,
@@ -177,8 +196,8 @@ def train(cfg, run, emit, should_stop=lambda: False):
     total_timesteps = t.episodes * steps_per_episode
     emit({
         "type": "log",
-        "message": "Training %d episodes (at most %d steps) on %d file(s)."
-        % (t.episodes, total_timesteps, len(books)),
+        "message": "Training %s for %d episodes (at most %d steps) on %d dataset(s)."
+        % (t.algorithm, t.episodes, total_timesteps, len(books)),
     })
     progress = _TrainProgress(recorder, t.episodes, emit, run, should_stop)
     # log_interval=None: never dump (and clear) the logger, so the latest
@@ -230,6 +249,7 @@ def evaluate(cfg, run, emit, model=None, should_stop=lambda: False):
 
     summary = {name: stats.summarize(records[name]) for name in names}
     result = {
+        "algorithm": cfg.train.algorithm if model is not None else None,
         "strategies": names,
         "baseline": MARKET_NOW,
         "stopped": stopped,

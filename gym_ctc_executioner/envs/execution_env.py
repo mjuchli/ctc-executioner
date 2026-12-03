@@ -82,7 +82,8 @@ class ExecutionEnv(gym.Env):
                    priceFeature="ratio",
                    featureRepresentation=None,
                    smoothing="none",
-                   smoothingWindow=1
+                   smoothingWindow=1,
+                   rewardUnit="usd"
                    ):
         self.orderbook = orderbook
         self.side = side
@@ -112,6 +113,9 @@ class ExecutionEnv(gym.Env):
         self.featureRepresentation = featureRepresentation
         self.smoothing = smoothing
         self.smoothingWindow = smoothingWindow
+        # Unit of the shortfall reward: "usd" ($ per unit of inventory) or
+        # "bps" (basis points of the arrival price).
+        self.rewardUnit = rewardUnit
         self.episodeActions = []
 
     def setOrderbook(self, orderbook):
@@ -323,6 +327,10 @@ class ExecutionEnv(gym.Env):
             reward = sum(
                 sign * (t.getPrice() - self.arrivalPrice) * t.getCty() for t in counterTrades
             ) / self.inventory
+            if self.rewardUnit == "bps":
+                # Same shortfall in basis points of the arrival price: the
+                # scale no longer depends on the price level ($10k vs $74k).
+                reward = reward / self.arrivalPrice * 1e4
             volumeRatio = sum(t.getCty() for t in counterTrades) / self.inventory
             if done and self.callbacks is not []:
                 for cb in self.callbacks:

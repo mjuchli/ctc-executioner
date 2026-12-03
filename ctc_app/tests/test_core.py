@@ -259,7 +259,8 @@ def test_buy_is_the_mirror_image_of_sell(book, policy):
             assert [f[1] for f in sb["fills"]] == pytest.approx([f[1] for f in sa["fills"]], abs=1e-9)
             assert [f[0] for f in sb["fills"]] == pytest.approx([MIRROR - f[0] for f in sa["fills"]], abs=1e-6)
         assert b["quality"] == pytest.approx(a["quality"], abs=1e-6)
-        assert b["env_return"] == pytest.approx(a["env_return"], abs=1e-6)
+        # Rewards are in bps of each book's own arrival price; in $ they mirror exactly.
+        assert b["env_return"] * b["mid"] == pytest.approx(a["env_return"] * a["mid"], abs=1e-4)
         m_a = run_market_now(TEST_FILE, book, index, sell)
         m_b = run_market_now(TEST_FILE, mirror, index, buy)
         assert m_b["quality"] == pytest.approx(m_a["quality"], abs=1e-6)
@@ -299,7 +300,8 @@ def test_shortfall_rewards_add_up_to_execution_quality(book, side):
     env = make_env(cfg)
     for _, index in starts(book, 40, seed=7):
         record = run_episode(env, RandomPolicy(index), TEST_FILE, book, index, cfg)
-        assert record["env_return"] == pytest.approx(record["quality"] * record["qty_executed"] / cfg.inventory, abs=1e-9)
+        # bps of the arrival mid (simulator version 4)
+        assert record["env_return"] == pytest.approx(record["quality_bps"] * record["qty_executed"] / cfg.inventory, abs=1e-9)
 
 
 def test_original_reward_double_counts_early_fills(book):

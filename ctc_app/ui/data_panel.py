@@ -22,6 +22,7 @@ from PySide6.QtWidgets import (
 from ctc_app.core.datasets import book_stats, load_book, scan_folder
 from ctc_app.ui.common import note
 from ctc_app.ui.market_page import MarketDataPage
+from ctc_app.ui.synthetic_page import SyntheticPage
 
 COLUMNS = ["File", "Size", "Train", "Test", "States", "Period", "Mid first → last"]
 COL_TRAIN, COL_TEST = 2, 3
@@ -94,14 +95,18 @@ class DataPanel(QWidget):
 
         self.market = MarketDataPage()
         self.market.changed.connect(self.changed)
+        self.synthetic = SyntheticPage()
+        self.synthetic.changed.connect(self.changed)
 
         self.source = QComboBox()
         self.source.addItem("Market data (collected / imported)", "market")
         self.source.addItem("Order book files (.tsv)", "files")
+        self.source.addItem("Synthetic market (for testing)", "synthetic")
         self.source.setToolTip("Where training and test episodes come from.")
         self.pages = QStackedWidget()
         self.pages.addWidget(self.market)
         self.pages.addWidget(files_page)
+        self.pages.addWidget(self.synthetic)
         self.source.currentIndexChanged.connect(self._source_changed)
         source_row = QHBoxLayout()
         source_row.addWidget(QLabel("Data source"))
@@ -121,6 +126,7 @@ class DataPanel(QWidget):
         self.folder.setText(data_cfg.folder)
         self.rescan(train=data_cfg.train_files, test=data_cfg.test_files)
         self.market.set_config(data_cfg)
+        self.synthetic.set_config(data_cfg)
         self.source.setCurrentIndex(self.source.findData(data_cfg.source))
 
     def apply_to(self, data_cfg):
@@ -129,6 +135,7 @@ class DataPanel(QWidget):
         data_cfg.train_files = self._checked(COL_TRAIN)
         data_cfg.test_files = self._checked(COL_TEST)
         self.market.apply_to(data_cfg)
+        self.synthetic.apply_to(data_cfg)
 
     def _checked(self, column):
         out = []

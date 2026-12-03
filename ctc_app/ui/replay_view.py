@@ -22,6 +22,7 @@ from PySide6.QtWidgets import (
 )
 
 from ctc_app.core.datasets import display_name, load_book
+from ctc_app.core.episodes import AGENT
 from ctc_app.ui.common import fmt, muted_color, note, strategy_color, style_plot, text_color
 
 STEP_COLUMNS = ["Step", "Time left (s)", "Inventory", "Level", "Order", "Limit price", "vs ask/bid at step", "Filled", "Avg fill", "Reward"]
@@ -167,7 +168,7 @@ class ReplayView(QWidget):
         self._episodes = episodes
         self._kind = kind
         self._best = best
-        agent = "Agent (DQN)"
+        agent = AGENT
         has_agent = bool(episodes) and agent in episodes[0]
         orders = self.ORDERS_EVAL if kind == "evaluation" and has_agent and best else self.ORDERS_TRAIN if has_agent else self.ORDERS_TRAIN[:1]
         self.order.blockSignals(True)
@@ -185,7 +186,7 @@ class ReplayView(QWidget):
             return
         current = self._order[self.position.value() - 1]
         key = self.order.currentData()
-        agent = "Agent (DQN)"
+        agent = AGENT
         if key is None:
             self._order = list(range(len(self._episodes)))
         else:
@@ -232,8 +233,8 @@ class ReplayView(QWidget):
         self.strategy.addItems(list(records))
         if current in records:
             self.strategy.setCurrentText(current)
-        elif "Agent (DQN)" in records:
-            self.strategy.setCurrentText("Agent (DQN)")
+        elif AGENT in records:
+            self.strategy.setCurrentText(AGENT)
         self.strategy.blockSignals(False)
         self.overlay.setEnabled(len(records) > 1)
         self._draw()

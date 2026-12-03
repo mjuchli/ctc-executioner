@@ -170,6 +170,122 @@ Never delete run folders by pattern in the project's `runs/`.
 
 ## Log
 
+### 2026-12-03 — Tuning study 2 (bps reward) and new defaults
+
+- 36 runs (synthetic Oscillating, 6,000 episodes, seeds 0/1, lr {1e-3, 5e-4,
+  1e-4} × target update {250, 500}); best per algorithm (agent − best fixed,
+  bps): DQN 1e-3/250 +3.16 / +2.44; Double DQN 1e-3/500 +2.59 / +2.43; QR-DQN
+  1e-3/500 +2.94 / +3.33. lr 1e-4 never learned. Expected vs actual return
+  once ε = 0.05: DQN overestimates strongly (~+7 expected vs 0..+3 actual);
+  Double DQN and QR-DQN much better calibrated (gaps ~1 bps).
+- Same configuration differs between studies (e.g. DQN 5e-4/500 seed 0:
+  −0.30 before, +2.67 now): MPS is not bit-reproducible → judge by patterns
+  over seeds.
+- Defaults: `ALGORITHM_DEFAULTS` as above; **default algorithm QR-DQN**,
+  learning rate 1e-3, target update 500, 50 quantiles. Settings tab button
+  "Algorithm defaults" applies the tuned values for the selected algorithm.
+
+### 2026-12-03 — First agent on par with the best fixed strategy (QR-DQN, buy)
+
+- User's run `runs/20261203-013338-run`: QR-DQN, BUY, sim v4 (bps reward),
+  10,000 episodes, train 1–7 Nov, test 8–10 Nov, window features. App
+  evaluation (200 episodes, user's baselines 0/−5/−10 only): agent best,
+  +9.86 ±2.46 $/BTC vs market (88% of episodes), vs "at the bid" +0.21 bps n.s.
+- Re-evaluated from a script with all baselines (−10, −5, −2, 0, +2, +5),
+  500 episodes: agent −1.82 ±0.23 bps, **rank 1**, best fixed "Buy 2 bps above
+  bid" −1.96 ±0.12 → **+0.14 ±0.18 bps, not significant** (better 45 % /
+  worse 40 %); vs market +1.28 ±0.23 significant. Only 2 % left to the final
+  market order: it learned that aggressive is right here (earlier agents
+  drifted passive and were significantly worse even in-sample).
+- The user's saved baseline list (0, −5, −10) is customised, so the default
+  upgrade did not add the aggressive baselines; told the user to add 2, 5.
+
+### 2026-12-03 — Reward in bps (sim v4); expected vs actual return in training
+
+- User saw the QR-DQN loss rise after ~2.5k episodes (Bitfinex run
+  `runs/20261203-012330-run`, train only). Its log: loss 147 (ep 2–3k) → 251
+  (7–8k) → 199 (9–10k) while quality improved −3.6 → −3.0/−3.2 bps; the rise
+  coincides with ε falling (policy/data shift), not divergence. But rewards were
+  in $, ~7× larger at $74k than on the $10k synthetic market → tuned learning
+  rates do not transfer.
+- **Reward in bps** (env `rewardUnit="bps"`, app default; `SIM_VERSION = 4`):
+  shortfall / arrival × 1e4. Episode return = quality in bps. Mirror test
+  compares rewards in $ (bps refer to each book's own price).
+- **Expected return**: `engine.expected_return(model, obs)` = max over actions
+  of Q (QR-DQN: mean over quantiles) at the episode start, recorded as
+  `q_estimate`; the training chart "Episode return: actual vs expected by the
+  network" plots both rolling means. Quick check (synthetic oscillating, 2,000
+  episodes): DQN expected +1.82 vs actual −1.41, QR-DQN +1.53 vs −1.65 (part of
+  the gap is exploration).
+- Tuning study 2 running: lr {1e-3, 5e-4, 1e-4} × target update {250, 500} ×
+  3 algorithms × 2 seeds, 6,000 episodes, synthetic oscillating, also records
+  expected vs actual return once ε = 0.05 (scratch `tune2.py`).
+
+### 2026-12-03 — Per-algorithm training defaults (mechanism; values from a tuning study)
+
+- `config.ALGORITHM_DEFAULTS` {algorithm: {setting: value}}; choosing an
+  algorithm in Settings → Training (new model only, i.e. not locked) applies
+  them to the training settings (`SettingsPanel._algorithm_chosen`); the user
+  can still edit them. New `TrainConfig.n_quantiles` (QR-DQN, default 50;
+  locked with a model, compat error on mismatch; passed via policy_kwargs).
+- Tuning study (synthetic Oscillating, 6,000 episodes, 300 eval, scratch
+  `tune.py`, 24 runs in ~15 min, 2 in parallel): learning rate {5e-4, 1e-4} ×
+  target update {500, 2000} × seeds {0, 1}. Agent minus best fixed (bps):
+  | algorithm | 5e-4/500 | 5e-4/2000 | 1e-4/500 | 1e-4/2000 |
+  |---|---|---|---|---|
+  | DQN | −0.30 / +0.62 | −2.70 / −2.58 | −3.01 / −3.01 | −3.01 / −2.95 |
+  | Double DQN | −2.46 / +2.40 | −0.56 / −2.82 | −2.99 / −3.00 | −3.01 / −3.01 |
+  | QR-DQN (50 quantiles) | **+2.86 / +2.18** | −2.31 / −1.14 | −1.14 / −3.01 | −3.01 / −3.01 |
+  → defaults 5e-4 / 500 for all (as before); QR-DQN is the only algorithm that
+  beat every fixed strategy with both seeds. −3.0 ≈ "always one level, never
+  learned". Best values at the grid edge (faster untested). Default algorithm
+  still DQN (QR-DQN recommended to the user).
+
+### 2026-12-03 — Learning algorithm choice: DQN, Double DQN, QR-DQN
+
+- `ctc_app/core/algorithms.py`: `ALGORITHMS` {name: (model class, policy
+  class)}; `DoubleDQN(DQN)` overrides `train` (SB3 2.9 code) with
+  `next_q_values` = target network's value of the online network's argmax;
+  QR-DQN from `sb3-contrib` 2.9.2 (added to requirements/pyproject).
+- `TrainConfig.algorithm` (default DQN), locked with a selected model,
+  `compat` errors on a mismatch, engine creates/loads the right class.
+- Agent label is now "Agent" (`episodes.AGENT`); evaluation results carry
+  `algorithm`; old results with "Agent (DQN)" are renamed on load
+  (`runs._rename_legacy_agent`). Verdict says "the agent (QR-DQN) …", Runs list
+  has an Algorithm column. `tools/sanity.py` uses `AGENT`.
+- Tests `ctc_app/tests/test_algorithms.py`: Double DQN target vs DQN with
+  stub networks, each algorithm trains/saves/loads/evaluates, mismatch
+  refused, legacy results load. 62 tests pass.
+- Not yet compared on any market (sanity oscillating or Bitfinex).
+
+### 2026-12-03 — Synthetic markets in the app; was anything learned?
+
+- Analysis of the last Bitfinex study (v3): **no evidence of learning**. Agent
+  vs random levels: test +0.36 / −0.19 / +0.30 / −0.02 bps, in-sample −0.24 /
+  −0.64 / +0.51 / −0.15; training quality flat once ε = 0.05 (last vs first 500
+  of ~1,050 episodes: −0.08 / +0.13 / +0.01 / −0.30, ±0.6); different seeds
+  settle on different passive levels. Suggested next check: is anything in
+  the agent's view predictive of the next 100 s on Bitfinex at all?
+- New data source **Synthetic market (for testing)**
+  (`ctc_app/market/synthetic.py`, `ui/synthetic_page.py`): mid = $10k × (1 +
+  1e-4 × (trend·t/100 + amplitude·sin(2πt/period) + noise)), 50 levels per
+  side, $0.10 ticks, 0.1 BTC each, one-tick spread; written in the replay
+  cache format (ArrayOrderbook) under `data/market/synthetic/`. Presets with
+  the expected answer: Rising, Falling, Oscillating, Noisy oscillating.
+  `DataConfig.syn_*` settings; keys `synthetic:trend|amp|period|noise|seed|
+  start_s|hours`; test part continues the path after train + 1234 s.
+- "Evaluate model" (Runs) copies the synthetic settings too, so a model
+  trained on Bitfinex can be tested on a synthetic market (⚠ "Trained on
+  market data, the settings use a synthetic market"; fixed source labels in
+  `compat`). Verified offscreen.
+- `tools/sanity.py` now uses the same generator (`source = "synthetic"`).
+  Rerun (10,000 episodes, defaults): rising PASS (+4.21 = best fixed),
+  oscillating PASS **+1.77 ±1.05 bps vs best fixed, significant** (training
+  −0.57 → +0.87, several levels by phase).
+- Testing note: drive scripts must be files, not stdin (`python -`): spawned
+  job processes re-import the main script and exit with code 1 otherwise.
+- 56 tests pass.
+
 ### 2026-12-02 — Episode navigation in the replay
 
 - Replay shows one episode at a time; user asked why. Added a navigation bar:

@@ -17,7 +17,8 @@ from gym_ctc_executioner.envs.execution_env import ANCHOR_OWN_SIDE, ExecutionEnv
 
 MARKET_NOW = "Market order now"
 RANDOM = "Random levels"
-AGENT = "Agent (DQN)"
+AGENT = "Agent"
+LEGACY_AGENT = "Agent (DQN)"  # name in results saved before 2026-12-03
 
 
 LEVEL_SIZE = 0.1  # $ per price level in "usd" units, see ExecutionEnv._limitPrice
@@ -70,6 +71,7 @@ def make_env(env_cfg, book=None):
         featureRepresentation=env_cfg.features,
         smoothing=env_cfg.smoothing,
         smoothingWindow=env_cfg.smoothing_window,
+        rewardUnit="bps",  # simulator version 4
     )
     return env
 
@@ -211,6 +213,7 @@ class EpisodeRecorder(gym.Wrapper):
         self.policy_name = policy_name
         self.rng = rng
         self.completed = []
+        self.completed_first_obs = []  # observation at each completed episode's start
         self._steps = None
         from ctc_app.core.datasets import count_episode_starts
 
@@ -226,6 +229,7 @@ class EpisodeRecorder(gym.Wrapper):
         self._key = key
         self.env.unwrapped.setOrderbook(self.books[key])
         obs, info = self.env.reset(**kwargs)
+        self._first_obs = obs
         self._start = info["orderbook_index"]
         self._steps = []
         self._return = 0.0
@@ -236,6 +240,7 @@ class EpisodeRecorder(gym.Wrapper):
         self._steps.append(dict(info, reward=float(reward)))
         self._return += float(reward)
         if terminated or truncated:
+            self.completed_first_obs.append(self._first_obs)
             self.completed.append(
                 build_record(
                     self.policy_name, self._key, self.books[self._key], self._start,

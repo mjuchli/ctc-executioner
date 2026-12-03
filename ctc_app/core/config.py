@@ -15,7 +15,8 @@ from dataclasses import asdict, dataclass, field, fields
 #   1: everything before 2026-12-02 (runs without a sim_version)
 #   2: price features in bps from the best ask
 #   3: feature representation ("window" by default) and smoothing filters
-SIM_VERSION = 3
+#   4: shortfall reward in bps of the arrival price (was $)
+SIM_VERSION = 4
 
 
 def setting(default, help, **meta):
@@ -27,8 +28,10 @@ def setting(default, help, **meta):
 
 @dataclass
 class DataConfig:
-    source: str = setting("files", "files: order book event files (.tsv). market: collected or imported market data.",
-                          choices=["files", "market"])
+    source: str = setting(
+        "files", "files: order book event files (.tsv). market: collected or imported market data. synthetic: a "
+                 "generated market with a known answer, to test whether the agent learns.",
+        choices=["files", "market", "synthetic"])
     folder: str = setting("data/events", "Folder with order book event files (.tsv).")
     train_files: list = setting([], "Files the agent trains on.")
     test_files: list = setting(
@@ -44,17 +47,42 @@ class DataConfig:
                                min=50, max=60_000, step=50)
     depth: int = setting(50, "Book levels per side kept per sample (the match engine fills against them).",
                          min=5, max=500)
+    syn_trend: float = setting(5.0, "Synthetic: price trend in bps per 100 s (negative = falling).",
+                               min=-100.0, max=100.0, step=1.0, decimals=2)
+    syn_amplitude: float = setting(0.0, "Synthetic: amplitude of the price wave in bps.", min=0.0, max=500.0, step=1.0,
+                                   decimals=2)
+    syn_period: float = setting(400.0, "Synthetic: period of the price wave in seconds.", min=2.0, max=100_000.0,
+                                step=50.0, decimals=0)
+    syn_noise: float = setting(0.0, "Synthetic: random noise per second in bps (standard deviation).", min=0.0,
+                               max=100.0, step=0.5, decimals=2)
+    syn_train_hours: float = setting(3.0, "Synthetic: hours of training data.", min=0.25, max=200.0, step=0.5,
+                                     decimals=2)
+    syn_test_hours: float = setting(1.0, "Synthetic: hours of test data, following the training data.", min=0.25,
+                                    max=200.0, step=0.5, decimals=2)
+    syn_seed: int = setting(7, "Synthetic: seed of the random noise.", min=0, max=2**31 - 1)
 
     def train_keys(self):
-        """Dataset keys to train on (file paths or market data keys)."""
+        """Dataset keys to train on (file paths, market or synthetic data keys)."""
         if self.source == "market":
             return [self._market_key(self.train_start, self.train_end)]
+        if self.source == "synthetic":
+            return [self._synthetic_key(0, self.syn_train_hours)]
         return list(self.train_files)
 
     def test_keys(self):
         if self.source == "market":
             return [self._market_key(self.test_start, self.test_end)]
+        if self.source == "synthetic":
+            from ctc_app.market.synthetic import GAP_S
+
+            return [self._synthetic_key(int(self.syn_train_hours * 3600) + GAP_S, self.syn_test_hours)]
         return list(self.test_files)
+
+    def _synthetic_key(self, start_s, hours):
+        from ctc_app.core.datasets import synthetic_key
+
+        return synthetic_key(self.syn_trend, self.syn_amplitude, self.syn_period, self.syn_noise, self.syn_seed,
+                             start_s, hours)
 
     def _market_key(self, start, end):
         from ctc_app.core.datasets import market_key
@@ -131,8 +159,9 @@ class EnvConfig:
     )
     reward: str = setting(
         "shortfall",
-        "What the agent is rewarded for. shortfall: every fill earns (price − mid at the episode start) × "
-        "quantity / inventory (mirrored for buys), so the rewards of an episode add up to its execution quality. "
+        "What the agent is rewarded for. shortfall: every fill earns its price improvement over the mid at the "
+        "episode start, in bps, weighted by quantity / inventory (mirrored for buys), so the rewards of an episode "
+        "add up to its execution quality in bps. "
         "original: legacy reward that pays the average price of all fills again at the end, counting early "
         "fills twice; it teaches the agent to avoid early fills.",
         choices=["shortfall", "original"],
@@ -148,6 +177,13 @@ class EnvConfig:
 
 @dataclass
 class TrainConfig:
+    algorithm: str = setting(
+        "QR-DQN",
+        "Learning algorithm. DQN: the original agent. Double DQN: DQN with a target that does not overestimate "
+        "actions whose few outcomes were lucky (helps when rare passive fills look better than they are). "
+        "QR-DQN: learns the distribution of outcomes, not only their mean; often more robust with noisy rewards.",
+        choices=["DQN", "Double DQN", "QR-DQN"],
+    )
     init_model: str = setting(
         "", "Train a new model from scratch, or continue training a saved one. A saved model only fits the settings "
             "it was trained with, so selecting one loads its settings and locks those that define it (price levels, "
@@ -155,7 +191,7 @@ class TrainConfig:
             "✖ not usable (trained with an older simulator)."
     )
     episodes: int = setting(3000, "Number of training episodes.", min=1, max=1_000_000, step=100)
-    learning_rate: float = setting(5e-4, "Adam learning rate of the Q-network.", min=1e-6, max=1.0, step=1e-4, decimals=6)
+    learning_rate: float = setting(1e-3, "Adam learning rate of the Q-network.", min=1e-6, max=1.0, step=1e-4, decimals=6)
     buffer_size: int = setting(50_000, "Replay buffer size (transitions).", min=100, max=10_000_000, step=1000)
     learning_starts: int = setting(
         1000, "Transitions collected with the initial exploration before learning starts.", min=0, max=1_000_000
@@ -177,6 +213,9 @@ class TrainConfig:
     exploration_initial: float = setting(1.0, "Epsilon at the start: probability of a random action.", min=0.0, max=1.0, step=0.05, decimals=3)
     exploration_final: float = setting(0.05, "Epsilon after the decay.", min=0.0, max=1.0, step=0.01, decimals=3)
     lstm_units: int = setting(128, "Hidden units of the LSTM that reads the order book history.", min=8, max=4096)
+    n_quantiles: int = setting(
+        50, "QR-DQN only: number of quantiles of the outcome distribution the network learns per action.",
+        min=2, max=500)
     seed: int = setting(0, "Random seed for training (episode sampling, network init, exploration).", min=0, max=2**31 - 1)
     device: str = setting(
         "mps", "Where the network is trained: mps (the Apple GPU; falls back to cpu if not available) or cpu. "
@@ -187,6 +226,24 @@ class TrainConfig:
         1, "CPU threads for the network. Small networks are often fastest with few threads; several jobs at once "
            "should share the cores.", min=1, max=64,
     )
+
+
+# Training defaults per algorithm, applied when an algorithm is chosen for a
+# new model (Settings → Training → Learning algorithm); values not listed keep
+# the TrainConfig defaults. From tuning study 2 (2026-12-03, simulator v4 / bps
+# reward, synthetic Oscillating market, 6,000 episodes, seeds 0 and 1; agent
+# minus best fixed strategy in bps), learning rate {1e-3, 5e-4, 1e-4} ×
+# target update {250, 500}:
+#   DQN        1e-3 / 250: +3.16, +2.44 (but expects ~+7 while getting 0..+3)
+#   Double DQN 1e-3 / 500: +2.59, +2.43 (better calibrated)
+#   QR-DQN     1e-3 / 500: +2.94, +3.33 (best and most consistent)
+# Learning rate 1e-4 never learned within 6,000 episodes. MPS training is not
+# bit-reproducible: single runs vary, so only patterns over seeds count.
+ALGORITHM_DEFAULTS = {
+    "DQN": {"learning_rate": 1e-3, "target_update_interval": 250},
+    "Double DQN": {"learning_rate": 1e-3, "target_update_interval": 500},
+    "QR-DQN": {"learning_rate": 1e-3, "target_update_interval": 500, "n_quantiles": 50},
+}
 
 
 @dataclass
@@ -277,7 +334,9 @@ class RunConfig:
         if e.inventory <= 0:
             problems.append("Inventory must be positive.")
         d = self.data
-        if d.source == "market":
+        if d.source == "synthetic":
+            pass  # every combination of the (bounded) parameters is valid
+        elif d.source == "market":
             from ctc_app.core.datasets import utc_us
 
             for label, start, end in (("training", d.train_start, d.train_end), ("test", d.test_start, d.test_end)):

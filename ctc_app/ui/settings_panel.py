@@ -58,6 +58,8 @@ LABELS = {
     "exploration_initial": "Initial ε",
     "exploration_final": "Final ε",
     "lstm_units": "LSTM units",
+    "algorithm": "Learning algorithm",
+    "n_quantiles": "Quantiles (QR-DQN)",
     "device": "Device",
     "cpu_threads": "CPU threads",
     "seed": "Seed",
@@ -71,7 +73,8 @@ LABELS = {
 FIXED_BY_MODEL = {
     ("env", "side"), ("env", "level_unit"), ("env", "level_min"), ("env", "level_max"),
     ("env", "level_step"), ("env", "lookback"), ("env", "book_size"), ("train", "lstm_units"),
-    ("env", "features"), ("env", "smoothing"), ("env", "smoothing_window"),
+    ("env", "features"), ("env", "smoothing"), ("env", "smoothing_window"), ("train", "algorithm"),
+    ("train", "n_quantiles"),
 }
 
 GROUPS = [
@@ -217,6 +220,8 @@ class SettingsPanel(QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
         self._editors = {}  # (group, field) -> (widget, field)
+        self._loading_values = False
+        self.algorithm_defaults_applied = None
 
         self.name = QLineEdit()
         self.name.setToolTip("Name of the run, used in the run folder name.")
@@ -240,6 +245,7 @@ class SettingsPanel(QWidget):
                 self._editors[(group, f.name)] = (widget, f)
             form_layout.addWidget(box)
         form_layout.addStretch(1)
+        self._editors[("train", "algorithm")][0].currentTextChanged.connect(self._algorithm_chosen)
 
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
@@ -258,6 +264,11 @@ class SettingsPanel(QWidget):
         buttons.addWidget(save)
         buttons.addWidget(load)
         buttons.addWidget(reset)
+        tuned = QPushButton("Algorithm defaults")
+        tuned.setToolTip("Apply the tuned training settings (learning rate, target update, …) for the selected "
+                         "learning algorithm; other settings stay as they are.")
+        tuned.clicked.connect(lambda: self._algorithm_chosen(self._editors[("train", "algorithm")][0].currentText()))
+        buttons.addWidget(tuned)
 
         layout = QVBoxLayout(self)
         layout.addWidget(scroll, 1)
@@ -302,6 +313,20 @@ class SettingsPanel(QWidget):
 
     # Config binding -------------------------------------------------------
 
+    def _algorithm_chosen(self, name):
+        """Choosing an algorithm for a new model fills in its defaults."""
+        from ctc_app.core.config import ALGORITHM_DEFAULTS
+
+        if self._loading_values or not self._editors[("train", "algorithm")][0].isEnabled():
+            return
+        defaults = ALGORITHM_DEFAULTS.get(name, {})
+        cfg = RunConfig()
+        for key, value in defaults.items():
+            setattr(cfg.train, key, value)
+        self._set_values(cfg, groups=("train",), only=set(defaults))
+        self.algorithm_defaults_applied = (name, defaults)
+        self.changed.emit()
+
     def _model_selected(self, path):
         """A saved model brings its settings: the environment and training
         settings of its run are loaded, and those that define the model are
@@ -325,9 +350,16 @@ class SettingsPanel(QWidget):
             help_text = f.metadata.get("help", "")
             w.setToolTip(("Fixed by the selected model (choose \"New model\" to change it).\n\n" if locked else "") + help_text)
 
-    def _set_values(self, cfg, groups=None, skip=()):
+    def _set_values(self, cfg, groups=None, skip=(), only=None):
+        self._loading_values = True
+        try:
+            self._set_values_now(cfg, groups, skip, only)
+        finally:
+            self._loading_values = False
+
+    def _set_values_now(self, cfg, groups, skip, only):
         for (group, name), (w, f) in self._editors.items():
-            if (groups and group not in groups) or (group, name) in skip:
+            if (groups and group not in groups) or (group, name) in skip or (only is not None and name not in only):
                 continue
             value = getattr(getattr(cfg, group), name)
             w.blockSignals(True)

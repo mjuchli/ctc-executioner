@@ -31,6 +31,22 @@ def _clean(obj):
     return obj
 
 
+def _rename_legacy_agent(result):
+    """Results saved before 2026-12-03 call the agent "Agent (DQN)"."""
+    from ctc_app.core.episodes import AGENT, LEGACY_AGENT
+
+    if LEGACY_AGENT not in result.get("summary", {}):
+        return result
+    result["strategies"] = [AGENT if n == LEGACY_AGENT else n for n in result["strategies"]]
+    for key in ("summary", "comparisons", "records"):
+        if LEGACY_AGENT in result.get(key, {}):
+            result[key][AGENT] = result[key].pop(LEGACY_AGENT)
+    for rec in result.get("records", {}).get(AGENT, []):
+        rec["policy"] = AGENT
+    result.setdefault("algorithm", "DQN")
+    return result
+
+
 class Run:
     def __init__(self, path):
         self.path = path
@@ -90,7 +106,7 @@ class Run:
         if not os.path.exists(path):
             return None
         with open(path) as f:
-            return json.load(f)
+            return _rename_legacy_agent(json.load(f))
 
     def log(self, message):
         with open(self.file("log.txt"), "a") as f:
