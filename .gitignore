@@ -108,3 +108,9 @@ monitor
 
 # macOS
 .DS_Store
+
+# app runs
+runs/
+
+# collected / imported market data (large)
+data/market/

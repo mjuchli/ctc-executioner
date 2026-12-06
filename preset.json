@@ -1,0 +1,52 @@
+{
+  "name": "ui-smoke",
+  "data": {
+    "folder": "data/events",
+    "train_files": [
+      "data/events/ob-train.tsv"
+    ],
+    "test_files": [
+      "data/events/ob-test.tsv"
+    ]
+  },
+  "env": {
+    "side": "BUY",
+    "inventory": 1.0,
+    "horizon": 100,
+    "step_seconds": 10,
+    "level_min": -50,
+    "level_max": 50,
+    "level_step": 1,
+    "lookback": 25,
+    "book_size": 10,
+    "fill_model": "realistic"
+  },
+  "train": {
+    "episodes": 320,
+    "learning_rate": 0.001,
+    "buffer_size": 50000,
+    "learning_starts": 100,
+    "batch_size": 32,
+    "gamma": 0.99,
+    "tau": 0.01,
+    "target_update_interval": 100,
+    "train_freq": 1,
+    "gradient_steps": 1,
+    "exploration_fraction": 0.1,
+    "exploration_initial": 1.0,
+    "exploration_final": 0.05,
+    "lstm_units": 512,
+    "seed": 0,
+    "init_model": ""
+  },
+  "eval": {
+    "episodes": 60,
+    "seed": 1,
+    "limit_levels": [
+      0,
+      5,
+      10
+    ],
+    "include_random": true
+  }
+}

@@ -215,6 +215,15 @@ class Orderbook(object):
             raise Exception("Index out of orderbook state.")
         return self.states[index]
 
+    def getIndexAtTime(self, ts):
+        """Index of the last state at or before unix time ts, i.e. the book as
+        it was at that time (0 if ts is before the first state)."""
+        key = (id(self.states), len(self.states))
+        if getattr(self, "_stateTsKey", None) != key:
+            self._stateTs = np.array([s.getTimestamp().timestamp() for s in self.states])
+            self._stateTsKey = key
+        return max(0, int(np.searchsorted(self._stateTs, ts, side="right")) - 1)
+
     def getDictState(self, index):
         if len(self.dictBook) <= index:
             raise Exception("Index out of orderbook state.")
@@ -681,15 +690,23 @@ class Orderbook(object):
         return toArray(bids, descending=True), toArray(asks, descending=False)
 
     @staticmethod
-    def _bidAskFeature(bids, asks, qty, normalize, levels):
+    def _bidAskFeature(bids, asks, qty, normalize, levels, price_unit="ratio"):
         """Shape (2, levels, 2) feature from the arrays of _topLevelsOf."""
         if normalize is True:
             assert qty is not None
             if asks.shape[0] == 0:
                 raise ValueError("Cannot normalize by best ask without asks.")
             bestAsk = asks[0, 0]
-            bids = np.column_stack((bids[:, 0] / bestAsk, bids[:, 1] / qty))
-            asks = np.column_stack((asks[:, 0] / bestAsk, asks[:, 1] / qty))
+            if price_unit == "bps":
+                # Distance from the best ask in basis points: 0 = best ask,
+                # about −1 = best bid on a tight market. Price / best ask
+                # (the "ratio") is ~1.0 ± 0.0002 at today's prices, which a
+                # network cannot tell apart.
+                bids = np.column_stack(((bids[:, 0] / bestAsk - 1.0) * 1e4, bids[:, 1] / qty))
+                asks = np.column_stack(((asks[:, 0] / bestAsk - 1.0) * 1e4, asks[:, 1] / qty))
+            else:
+                bids = np.column_stack((bids[:, 0] / bestAsk, bids[:, 1] / qty))
+                asks = np.column_stack((asks[:, 0] / bestAsk, asks[:, 1] / qty))
 
         # Missing levels are zero filled.
         feature = np.zeros((2, levels, 2), dtype=np.float64)
@@ -705,7 +722,7 @@ class Orderbook(object):
         return [0] if price is True else [1]
 
     def getBidAskFeature(
-        self, bids, asks, qty=None, price=True, size=True, normalize=False, levels=20
+        self, bids, asks, qty=None, price=True, size=True, normalize=False, levels=20, price_unit="ratio"
     ):
         """Creates feature to represent bids and asks.
 
@@ -728,7 +745,7 @@ class Orderbook(object):
         """
         columns = Orderbook._featureColumns(price, size)
         bids, asks = Orderbook._topLevelsOf(bids, asks, levels)
-        feature = Orderbook._bidAskFeature(bids, asks, qty, normalize, levels)
+        feature = Orderbook._bidAskFeature(bids, asks, qty, normalize, levels, price_unit)
         if len(columns) == 2:
             return feature
         return feature[:, :, columns[0]]
@@ -752,6 +769,7 @@ class Orderbook(object):
         size=True,
         normalize=True,
         levels=20,
+        price_unit="ratio",
     ):
         """Creates feature to represent bids and asks with a lookback of previous states.
 
@@ -766,7 +784,7 @@ class Orderbook(object):
         features = np.zeros((2 * lookback, levels, len(columns)), dtype=np.float64)
         for i in range(lookback):
             bids, asks = self._topLevelsAt(state_index - i, levels)
-            feature = Orderbook._bidAskFeature(bids, asks, qty, normalize, levels)
+            feature = Orderbook._bidAskFeature(bids, asks, qty, normalize, levels, price_unit)
             features[2 * (lookback - 1 - i) : 2 * (lookback - i)] = feature[:, :, columns]
 
         return features
