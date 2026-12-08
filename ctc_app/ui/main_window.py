@@ -24,6 +24,7 @@ from ctc_app.ui.common import app_settings
 from ctc_app.ui.data_panel import DataPanel
 from ctc_app.ui.evaluation_view import EvaluationView
 from ctc_app.ui.jobs_panel import KIND_NAMES, JobsPanel
+from ctc_app.ui.paper_view import PaperView
 from ctc_app.ui.replay_view import ReplayView
 from ctc_app.ui.runs_view import RunsView
 from ctc_app.ui.settings_panel import SettingsPanel
@@ -50,6 +51,7 @@ class MainWindow(QMainWindow):
         self.evaluation = EvaluationView()
         self.replay = ReplayView()
         self.runs = RunsView()
+        self.paper = PaperView()
         self.log_view = QPlainTextEdit()
         self.log_view.setReadOnly(True)
         self.log_view.setMaximumBlockCount(5000)
@@ -70,6 +72,7 @@ class MainWindow(QMainWindow):
         self.tabs.addTab(self.training, "Training")
         self.tabs.addTab(self.evaluation, "Evaluation")
         self.tabs.addTab(self.replay, "Episode replay")
+        self.tabs.addTab(self.paper, "Paper trading")
         self.tabs.addTab(self.runs, "Runs")
         self.tabs.addTab(self.log_view, "Log")
         self.setCentralWidget(self.tabs)
@@ -106,6 +109,8 @@ class MainWindow(QMainWindow):
         self.training.episodeClicked.connect(self._replay_training)
         self.evaluation.episodeRequested.connect(self._replay_evaluation)
         self.runs.openRun.connect(self.open_run)
+        self.paper.openRun.connect(self.open_run)
+        self.paper.log.connect(self.log)
         self.runs.useSettings.connect(self.use_run_settings)
         self.runs.evaluateRun.connect(self.evaluate_run)
 
@@ -435,5 +440,6 @@ class MainWindow(QMainWindow):
                 event.ignore()
                 return
             self.jobs.stop_all()
+        self.paper.shutdown()
         self._save_config()
         event.accept()

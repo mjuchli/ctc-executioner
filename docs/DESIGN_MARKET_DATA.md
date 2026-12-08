@@ -221,7 +221,10 @@ later.
 - Env gets the instrument (tick size, lot size) and **price levels in ticks
   or bps** instead of $0.10.
 
-### Paper trading (design, 2026-12-04; not implemented)
+### Paper trading (design, 2026-12-04; first version built 2026-12-08, see HANDOVER)
+
+Built so far: live book + sessions with the backtest fill rule, in-app tab and CLI; the app
+connects to the exchange itself. Still open: collector live stream, trade-based fills, sim-vs-live comparison.
 
 Status of the prerequisites: venue adapters (`ctc_app/venues`) and the live
 collector (`ctc_app/market/collector.py`) are implemented; the `Broker`

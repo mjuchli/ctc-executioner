@@ -158,8 +158,19 @@ closed; the app shows its status and can stop it. Exchanges are accessed through
 (`ctc_app/venues`): one generic adapter for every venue `ccxt` supports plus small per-venue profiles, so other
 exchanges can be added without touching the rest of the app.
 
-Trade backfill and paper trading are designed in [`docs/DESIGN_MARKET_DATA.md`](docs/DESIGN_MARKET_DATA.md)
-and not implemented yet.
+### Paper trading
+
+The **Paper trading** tab lets a trained agent (and the baselines) trade the live order book of an exchange
+with simulated fills; nothing is sent to the exchange. Pick a run with a model, the venue and pair, and start:
+you see the live book, the price of every strategy's current order, and the results so far, which open in the
+Evaluation tab like a backtest. Without the app:
+
+```bash
+python -m ctc_app.core.paper_launch --run runs/<run> --venue bitfinex --symbol BTC/USD --every 300
+```
+
+Trade backfill, trade-based fills and sim-vs-live comparison are designed in
+[`docs/DESIGN_MARKET_DATA.md`](docs/DESIGN_MARKET_DATA.md) and not implemented yet.
 
 ## Tests
 

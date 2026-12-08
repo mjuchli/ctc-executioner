@@ -170,6 +170,43 @@ Never delete run folders by pattern in the project's `runs/`.
 
 ## Log
 
+### 2026-12-08 — Paper trading, first version (live book + agent orders)
+
+Decision (user): build paper trading on its own, exchange paper modes set
+aside. Defaults taken for the open design decisions: shadow baselines on, a
+new episode every 5 min (setting), fills with the backtest rule (A). The
+trade-based rule (B) and the collector live stream are **not built yet**; the
+app connects to the exchange itself (second WebSocket next to the collector).
+- `market/live_book.py`: `LiveOrderbook` (ArrayOrderbook interface, grows by
+  appending samples, thread-safe `view()`), `LiveFeed` (MarketDataSource →
+  latest book → one sample per interval; runs in a background thread; stale
+  feed → invalid samples; `fetch_depth` for venues with fixed depths).
+- `core/paper.py`: `PaperSession`: per episode the agent and all baselines run
+  in lockstep on the same live start; at each decision the order is chosen,
+  then the session waits until the step's time has passed on the live book and
+  calls `env.step` (same env + match engine as backtests). Episodes with gaps
+  in the live book are discarded. Results via `engine.make_result` (factored
+  out of `evaluate`), saved to eval.json → opens in the Evaluation tab.
+- `core/paper_launch.py`: `start(run, venue, symbol, every_s, with_agent)`;
+  CLI `python -m ctc_app.core.paper_launch --run runs/<run> --every 300`.
+  Writes a new run folder `paper-<name>` (config, eval.json, paper.json). Needs
+  a run with a model of the current SIM_VERSION (check_model).
+- `ui/paper_view.py`: tab "Paper trading": run/venue/pair/interval, live depth
+  chart (cumulative size by bps from mid) with every strategy's order price
+  (agent bold), mid price with the agent's order and fills, table of orders,
+  fills and results so far, "Open results".
+- `ctc_app/__init__.py`: resolves `concurrent.futures.ThreadPoolExecutor`
+  before Qt is imported (Python 3.15 lazy import breaks asyncio in the app
+  otherwise: "'lazy_import' object is not callable").
+- Tests: `tests/test_paper.py` (live book interface; session on a simulated
+  fast feed). Live check: Bitfinex BTC/USD, QR-DQN run 20261203-020112-run:
+  full episode in ~2.5 min, agent + 5 baselines + market order, saved.
+- Not done: replay of paper episodes (the live book is not persisted with the
+  run; the collector's recording has it), collector live stream hub, rule B
+  fills, sim-vs-live comparison, running sessions detached from the app (a
+  session ends when the app closes). A paper session needs the app/CLI open.
+- First live numbers are single episodes only: no conclusions.
+
 ### 2026-12-04 — Paper trading designed (not started)
 
 - Design added to `docs/DESIGN_MARKET_DATA.md` ("Paper trading"): collector as

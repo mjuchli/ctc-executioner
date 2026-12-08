@@ -212,6 +212,32 @@ def train(cfg, run, emit, should_stop=lambda: False):
     return model
 
 
+def make_result(cfg, records, names, with_agent, stopped=False):
+    """The evaluation result (what eval.json holds) of episode records per
+    strategy; shared by backtests and paper trading sessions."""
+    summary = {name: stats.summarize(records[name]) for name in names}
+    result = {
+        "algorithm": cfg.train.algorithm if with_agent else None,
+        "strategies": names,
+        "baseline": MARKET_NOW,
+        "stopped": stopped,
+        "summary": summary,
+        "comparisons": {
+            name: stats.compare(records[name], records[MARKET_NOW]) for name in names if name != MARKET_NOW
+        },
+        "records": records,
+    }
+    # Beating a market order is easy (it pays the spread), so the agent is
+    # also compared with the best baseline. The best one is picked on this
+    # evaluation, which slightly favours the baseline.
+    baselines = [name for name in names if name != AGENT]
+    if AGENT in records and baselines and records[AGENT]:
+        best = max(baselines, key=lambda name: summary[name]["quality_mean"])
+        result["best_baseline"] = best
+        result["agent_vs_best"] = stats.compare(records[AGENT], records[best])
+    return result
+
+
 def evaluate(cfg, run, emit, model=None, should_stop=lambda: False):
     """Runs the agent (if given) and all baselines on the same episodes drawn
     from cfg.data.test_files."""
@@ -247,26 +273,7 @@ def evaluate(cfg, run, emit, model=None, should_stop=lambda: False):
         if (n + 1) % 5 == 0 or n + 1 == len(starts):
             emit({"type": "eval_progress", "done": n + 1, "total": len(starts)})
 
-    summary = {name: stats.summarize(records[name]) for name in names}
-    result = {
-        "algorithm": cfg.train.algorithm if model is not None else None,
-        "strategies": names,
-        "baseline": MARKET_NOW,
-        "stopped": stopped,
-        "summary": summary,
-        "comparisons": {
-            name: stats.compare(records[name], records[MARKET_NOW]) for name in names if name != MARKET_NOW
-        },
-        "records": records,
-    }
-    # Beating a market order is easy (it pays the spread), so the agent is
-    # also compared with the best baseline. The best one is picked on this
-    # evaluation, which slightly favours the baseline.
-    baselines = [name for name in names if name != AGENT]
-    if AGENT in records and baselines and records[AGENT]:
-        best = max(baselines, key=lambda name: summary[name]["quality_mean"])
-        result["best_baseline"] = best
-        result["agent_vs_best"] = stats.compare(records[AGENT], records[best])
+    result = make_result(cfg, records, names, with_agent=model is not None, stopped=stopped)
     if run is not None:
         run.save_eval(result)
     emit({"type": "eval_done", "result": result})
