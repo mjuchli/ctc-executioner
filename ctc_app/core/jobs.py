@@ -47,9 +47,11 @@ class JobEntry:
         self.ended = None
         self.stop_requested = None
         self.train_records = []
-        self.train_target = config.train.episodes if kind != "evaluate" else 0
+        self.train_target = config.train.episodes if kind in ("train", "train_evaluate") else 0
         self.eval_done = 0
-        self.eval_total = config.eval.episodes if kind != "train" else 0
+        self.eval_total = config.eval.episodes if kind in ("evaluate", "train_evaluate") else 0
+        self.paper_view = None  # newest live view of a paper trading job
+        self.paper_done = 0
         self.eval_result = None
         self.error = None
         self._process = None  # psutil.Process, for resource usage
@@ -64,10 +66,15 @@ class JobEntry:
             parts.append("train %d/%d" % (len(self.train_records), self.train_target))
         if self.eval_total:
             parts.append("eval %d/%d" % (self.eval_done, self.eval_total))
+        if self.kind == "paper":
+            once = self.config.paper.mode == "once"
+            parts.append("%d/1 execution" % self.paper_done if once else "%d executions" % self.paper_done)
         return ", ".join(parts) or "–"
 
     def progress(self):
         """0..1 over all phases of the job."""
+        if self.kind == "paper":
+            return min(1.0, float(self.paper_done)) if self.config.paper.mode == "once" else 0.0
         total = self.train_target + self.eval_total
         if total == 0:
             return 0.0
@@ -230,6 +237,11 @@ class JobManager:
             entry.eval_total = event["total"]
         elif kind == "eval_done":
             entry.eval_result = event["result"]
+        elif kind == "paper_view":
+            entry.paper_view = event
+        elif kind == "paper_episode":
+            entry.eval_result = event["result"]
+            entry.paper_done = event["done"]
         elif kind == "error":
             entry.status = FAILED
             entry.error = event["traceback"]

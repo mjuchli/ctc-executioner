@@ -170,6 +170,84 @@ Never delete run folders by pattern in the project's `runs/`.
 
 ## Log
 
+### 2026-12-09 — Paper trading as a job (setup like training)
+
+User feedback: charts good, starting was unintuitive; should work like
+training. Agreed flow (user confirmed all points):
+- Setup panel → new tab **Paper** (`ui/paper_setup.py`): model (runs with a
+  model of the current SIM_VERSION, or "None (baselines only)"), "Baselines
+  trade alongside", trade (side, quantity, within, decide every; locked to
+  the model's training values when a model is chosen, free without one),
+  When: **Once, right away** (one execution, then the job ends) or **Repeat
+  every N min**. Market/pair: own editable venue + pair fields in the Paper
+  tab (PaperConfig.venue/symbol; empty → default from
+  `MarketDataPage.live_pair()`); a note shows when a model was trained on
+  another market (2026-12-09, user asked to pick the pair in the tab).
+- `config.PaperConfig` (venue, symbol, model, mode, every_min, baselines, side, inventory,
+  horizon, step_seconds) is part of RunConfig (saved with runs and restored).
+- Toolbar **▶ Paper trade** → `MainWindow.start_paper` → job kind `PAPER`
+  (`worker.py`) → `paper.run_job` (feed + session in the job process; emits
+  `paper_view` every 0.5 s, `paper_episode` with the result after each
+  execution). JobEntry keeps `paper_view`, `paper_done`, `eval_result`.
+- Paper trading tab (`ui/paper_view.py`) is display-only for the shown job
+  (charts + table, agent first; "Open results" → Evaluation tab).
+- Old in-app session (`paper_launch.start`, PaperHandle) removed; the CLI
+  (`python -m ctc_app.core.paper_launch --run … --once` or
+  `--baselines-only --side BUY --quantity 0.5`) runs `paper.run_job`.
+- Verified: offscreen app drive (isolated settings/runs/data), model
+  20261203-020112-run (QR-DQN, buy 1 BTC / 100 s), Once: job finished after
+  1/1 execution in 2:12, results in Evaluation. 68 tests pass.
+- Orders tables (2026-12-09, user: "see the orders placed, maybe in a
+  table"): `ui/orders_table.py` (OrdersTable + order_rows/episode_rows; one
+  row per decision step from the record's step infos: placed UTC, market or
+  limit level, price, quantity left, filled, avg fill, status
+  filled/partial/unfilled/open; strategy filter). Evaluation tab: below the
+  episodes, shows the selected episode (selection kept across reloads).
+  Paper trading tab: next to the strategy table, newest step first; the
+  session state now has `episode.steps` (per strategy, incl. market now),
+  `orders[*].i/placed`, and `last_episode` (kept after an execution ends, so
+  charts and orders stay until the next one; fixes the earlier "charts
+  clear" issue). Verified live (bitfinex, Once, 2:12) + test
+  `test_last_execution_keeps_its_orders_for_the_table`; 69 tests pass.
+- Small thing noticed: toolbar "Model: new" label is about training.
+
+### 2026-12-08 — Paper trading, first version (live book + agent orders)
+
+Decision (user): build paper trading on its own, exchange paper modes set
+aside. Defaults taken for the open design decisions: shadow baselines on, a
+new episode every 5 min (setting), fills with the backtest rule (A). The
+trade-based rule (B) and the collector live stream are **not built yet**; the
+app connects to the exchange itself (second WebSocket next to the collector).
+- `market/live_book.py`: `LiveOrderbook` (ArrayOrderbook interface, grows by
+  appending samples, thread-safe `view()`), `LiveFeed` (MarketDataSource →
+  latest book → one sample per interval; runs in a background thread; stale
+  feed → invalid samples; `fetch_depth` for venues with fixed depths).
+- `core/paper.py`: `PaperSession`: per episode the agent and all baselines run
+  in lockstep on the same live start; at each decision the order is chosen,
+  then the session waits until the step's time has passed on the live book and
+  calls `env.step` (same env + match engine as backtests). Episodes with gaps
+  in the live book are discarded. Results via `engine.make_result` (factored
+  out of `evaluate`), saved to eval.json → opens in the Evaluation tab.
+- `core/paper_launch.py`: `start(run, venue, symbol, every_s, with_agent)`;
+  CLI `python -m ctc_app.core.paper_launch --run runs/<run> --every 300`.
+  Writes a new run folder `paper-<name>` (config, eval.json, paper.json). Needs
+  a run with a model of the current SIM_VERSION (check_model).
+- `ui/paper_view.py`: tab "Paper trading": run/venue/pair/interval, live depth
+  chart (cumulative size by bps from mid) with every strategy's order price
+  (agent bold), mid price with the agent's order and fills, table of orders,
+  fills and results so far, "Open results".
+- `ctc_app/__init__.py`: resolves `concurrent.futures.ThreadPoolExecutor`
+  before Qt is imported (Python 3.15 lazy import breaks asyncio in the app
+  otherwise: "'lazy_import' object is not callable").
+- Tests: `tests/test_paper.py` (live book interface; session on a simulated
+  fast feed). Live check: Bitfinex BTC/USD, QR-DQN run 20261203-020112-run:
+  full episode in ~2.5 min, agent + 5 baselines + market order, saved.
+- Not done: replay of paper episodes (the live book is not persisted with the
+  run; the collector's recording has it), collector live stream hub, rule B
+  fills, sim-vs-live comparison, running sessions detached from the app (a
+  session ends when the app closes). A paper session needs the app/CLI open.
+- First live numbers are single episodes only: no conclusions.
+
 ### 2026-12-04 — Paper trading designed (not started)
 
 - Design added to `docs/DESIGN_MARKET_DATA.md` ("Paper trading"): collector as

@@ -20,6 +20,7 @@ import traceback
 TRAIN = "train"
 EVALUATE = "evaluate"
 TRAIN_EVALUATE = "train_evaluate"
+PAPER = "paper"
 
 # Written into the run folder while the job process runs, so that a later
 # session of the app can find jobs left running (see jobs.JobManager).
@@ -61,6 +62,10 @@ def _run_job(kind, config, run_dir, model_path, events, stop_event):
             model = engine.load_model(model_path, cfg.train)
         if kind in (EVALUATE, TRAIN_EVALUATE) and not stop_event.is_set():
             engine.evaluate(cfg, run, emit, model, stop_event.is_set)
+        if kind == PAPER:
+            from ctc_app.core import paper
+
+            paper.run_job(cfg, run, model, emit, stop_event.is_set)
         events.put({"type": "finished"})
     except Exception:
         tb = traceback.format_exc()

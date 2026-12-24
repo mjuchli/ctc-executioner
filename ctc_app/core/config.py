@@ -263,12 +263,38 @@ class EvalConfig:
 
 
 @dataclass
+class PaperConfig:
+    venue: str = setting("", "Exchange to paper trade on (any venue ccxt supports, e.g. bitfinex).")
+    symbol: str = setting("", "Pair to paper trade, e.g. BTC/USD.")
+    model: str = setting(
+        "", "Model that trades (model.zip of a run), or empty for the baselines only. With a model, the side, "
+            "quantity, horizon and decision interval are the ones it was trained with."
+    )
+    mode: str = setting(
+        "once", "once: one execution right away, then the job ends. repeat: a new execution every interval until "
+                "stopped.", choices=["once", "repeat"],
+    )
+    every_min: float = setting(5.0, "repeat: minutes between execution starts (at least the horizon).",
+                               min=0.5, max=1440.0, step=0.5, decimals=1)
+    baselines: bool = setting(
+        True, "Let the baselines (Evaluation settings) trade the same executions, so the agent can be compared "
+              "with them. Paper orders do not move the market, so this costs nothing."
+    )
+    # Without a model (baselines only) the trade is free to choose:
+    side: str = setting("SELL", "Sell or buy.", choices=["SELL", "BUY"])
+    inventory: float = setting(1.0, "Quantity to execute.", min=0.0001, max=1000.0, step=0.1, decimals=4)
+    horizon: int = setting(100, "Seconds to execute it; the rest is a market order at the end.", min=10, max=3600, step=10)
+    step_seconds: int = setting(10, "Seconds between decisions (re-placing the limit order).", min=1, max=600)
+
+
+@dataclass
 class RunConfig:
     name: str = setting("run", "Name of the run, used in the run folder name.")
     data: DataConfig = field(default_factory=DataConfig)
     env: EnvConfig = field(default_factory=EnvConfig)
     train: TrainConfig = field(default_factory=TrainConfig)
     eval: EvalConfig = field(default_factory=EvalConfig)
+    paper: PaperConfig = field(default_factory=PaperConfig)
     sim_version: int = SIM_VERSION
 
     def to_dict(self):
@@ -286,6 +312,7 @@ class RunConfig:
             env=build(EnvConfig, d.get("env")),
             train=build(TrainConfig, d.get("train")),
             eval=build(EvalConfig, d.get("eval")),
+            paper=build(PaperConfig, d.get("paper")),
             sim_version=d.get("sim_version", 1),
         )
 

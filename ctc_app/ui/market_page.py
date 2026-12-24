@@ -283,6 +283,13 @@ class MarketDataPage(QWidget):
         self.test_start.set_text(_utc(cut).strftime(FORMAT))
         self.test_end.set_text(_utc(end).strftime(FORMAT))
 
+    def live_pair(self):
+        """(venue, symbol) to trade live: the selected market data, else the
+        pair entered under Live collection."""
+        if self.venue.currentText() and self.symbol.currentText():
+            return self.venue.currentText(), self.symbol.currentText()
+        return self.live_venue.currentText().strip(), self.live_symbol.text().strip()
+
     def set_config(self, d):
         # Saved periods first, so that the check against the available data
         # (in _symbol_changed) replaces them if they do not fit.

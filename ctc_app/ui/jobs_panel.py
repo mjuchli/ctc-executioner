@@ -30,7 +30,7 @@ STATUS_COLORS = {
     jobs.KILLED: "#D55E00",
     jobs.ORPHANED: "#D55E00",
 }
-KIND_NAMES = {"train": "Train", "evaluate": "Evaluate", "train_evaluate": "Train + Evaluate"}
+KIND_NAMES = {"train": "Train", "evaluate": "Evaluate", "train_evaluate": "Train + Evaluate", "paper": "Paper trade"}
 
 
 def _duration(seconds):
