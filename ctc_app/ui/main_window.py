@@ -19,11 +19,12 @@ from PySide6.QtWidgets import (
 from ctc_app.core import jobs
 from ctc_app.core.config import RunConfig
 from ctc_app.core.episodes import AGENT
-from ctc_app.core.worker import EVALUATE, TRAIN, TRAIN_EVALUATE
+from ctc_app.core.worker import EVALUATE, PAPER, TRAIN, TRAIN_EVALUATE
 from ctc_app.ui.common import app_settings
 from ctc_app.ui.data_panel import DataPanel
 from ctc_app.ui.evaluation_view import EvaluationView
 from ctc_app.ui.jobs_panel import KIND_NAMES, JobsPanel
+from ctc_app.ui.paper_setup import PaperSetup
 from ctc_app.ui.paper_view import PaperView
 from ctc_app.ui.replay_view import ReplayView
 from ctc_app.ui.runs_view import RunsView
@@ -59,6 +60,8 @@ class MainWindow(QMainWindow):
         side = QTabWidget()
         side.addTab(self.data, "Data")
         side.addTab(self.settings, "Settings")
+        self.paper_setup = PaperSetup(self.data.market.live_pair)
+        side.addTab(self.paper_setup, "Paper")
         dock = QDockWidget("Setup")
         dock.setObjectName("setup")
         dock.setWidget(side)
@@ -109,8 +112,7 @@ class MainWindow(QMainWindow):
         self.training.episodeClicked.connect(self._replay_training)
         self.evaluation.episodeRequested.connect(self._replay_evaluation)
         self.runs.openRun.connect(self.open_run)
-        self.paper.openRun.connect(self.open_run)
-        self.paper.log.connect(self.log)
+        self.paper.openResults.connect(self._paper_results)
         self.runs.useSettings.connect(self.use_run_settings)
         self.runs.evaluateRun.connect(self.evaluate_run)
 
@@ -153,8 +155,16 @@ class MainWindow(QMainWindow):
             "(Ctrl+.). Use the Jobs panel to stop other jobs or to force a stop."
         )
         self.act_stop.triggered.connect(self.stop)
+        self.act_paper = QAction("▶ Paper trade", self)
+        self.act_paper.setToolTip(
+            "Trade on the live order book with simulated fills (nothing is sent to the exchange), as set up in "
+            "Setup → Paper. Runs as a job; watch it in the Paper trading tab."
+        )
+        self.act_paper.triggered.connect(self.start_paper)
         for a in (self.act_train_eval, self.act_train, self.act_baselines):
             bar.addAction(a)
+        bar.addSeparator()
+        bar.addAction(self.act_paper)
         bar.addSeparator()
         bar.addAction(self.act_stop)
         bar.addSeparator()
@@ -175,6 +185,7 @@ class MainWindow(QMainWindow):
         cfg = RunConfig()
         errors = self.settings.apply_to(cfg)
         self.data.apply_to(cfg.data)
+        self.paper_setup.apply_to(cfg.paper)
         return cfg, errors
 
     def _validate(self):
@@ -203,6 +214,7 @@ class MainWindow(QMainWindow):
             QTimer.singleShot(0, lambda c=change: self.log("Updated setting from an old default: " + c))
         self.settings.set_config(cfg)
         self.data.set_config(cfg.data)
+        self.paper_setup.set_config(cfg.paper)
 
     def _save_config(self):
         cfg, _ = self.current_config()
@@ -231,6 +243,32 @@ class MainWindow(QMainWindow):
         entry = self.jobs.submit(kind, copy.deepcopy(cfg), model_path)
         self.log("Queued job #%d: %s (%s)" % (entry.id, KIND_NAMES[kind], cfg.name))
         self._tick()
+
+    def start_paper(self):
+        """Queues a paper trading job as set up in Setup → Paper."""
+        current, errors = self.current_config()
+        if errors:
+            QMessageBox.warning(self, "Settings", "\n".join(errors))
+            return
+        cfg, model, problems = self.paper_setup.job_config(current)
+        if problems:
+            QMessageBox.warning(self, "Cannot start paper trading", "\n".join(problems))
+            return
+        if model and not self._model_fits(model, cfg, continuing=False):
+            return
+        self._save_config()
+        entry = self.jobs.submit(PAPER, cfg, model)
+        p = cfg.paper
+        self.log("Queued job #%d: paper trade %s %g %s on %s (%s)" % (
+            entry.id, cfg.env.side.lower(), cfg.env.inventory, cfg.data.symbol, cfg.data.venue,
+            "once" if p.mode == "once" else "every %.1f min" % p.every_min))
+        self._tick()
+
+    def _paper_results(self):
+        entry = self.shown
+        if entry is not None and entry.eval_result is not None:
+            self.evaluation.load(entry.eval_result, entry.config)
+            self.tabs.setCurrentWidget(self.evaluation)
 
     def _model_fits(self, path, cfg, continuing):
         """Checks a model against the settings; asks on warnings."""
@@ -275,6 +313,14 @@ class MainWindow(QMainWindow):
         self.shown = entry
         self.replay.clear()
         self.replay.set_config(entry.config)
+        if entry.kind == PAPER:
+            self.paper.show_entry(entry)
+            if entry.eval_result is not None:
+                self.evaluation.load(entry.eval_result, entry.config)
+            self.tabs.setCurrentWidget(self.paper)
+            self.setWindowTitle("CTC Executioner — job #%d: %s (%s)" % (entry.id, entry.name, entry.status))
+            self._update_controls()
+            return
         running = entry.status in jobs.ACTIVE
         self.training.load(entry.train_records, entry.train_target, t_start=entry.started if running else None)
         if entry.eval_result is not None:
@@ -304,6 +350,13 @@ class MainWindow(QMainWindow):
                 self.show_job(entry)
         elif kind == "log":
             self.log("#%d: %s" % (entry.id, event["message"]))
+        elif kind == "paper_view":
+            if shown:
+                self.paper.update_view(event)
+        elif kind == "paper_episode":
+            self.log("#%d: paper execution %d done" % (entry.id, event["done"]))
+            if shown:
+                self.evaluation.load(event["result"], entry.config)
         elif kind == "train_episode":
             if shown:
                 self.training.add(event["record"])
@@ -440,6 +493,5 @@ class MainWindow(QMainWindow):
                 event.ignore()
                 return
             self.jobs.stop_all()
-        self.paper.shutdown()
         self._save_config()
         event.accept()

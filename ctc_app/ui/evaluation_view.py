@@ -1,5 +1,7 @@
 """Evaluation view: does the agent execute better than simple strategies?"""
 
+from datetime import datetime, timezone
+
 import numpy as np
 import pyqtgraph as pg
 from PySide6.QtCore import Qt, Signal
@@ -19,6 +21,7 @@ from PySide6.QtWidgets import (
 from ctc_app.core.datasets import display_name
 from ctc_app.core.episodes import AGENT
 from ctc_app.ui.common import fmt, fmt_ci, fmt_pct, note, short_name, strategy_color, style_plot, zero_line
+from ctc_app.ui.orders_table import OrdersTable, episode_rows
 
 SUMMARY_COLUMNS = [
     "Strategy",
@@ -88,6 +91,8 @@ class EvaluationView(QWidget):
         self.episodes.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
         self.episodes.setSortingEnabled(True)
         self.episodes.cellDoubleClicked.connect(self._open_episode)
+        self.episodes.itemSelectionChanged.connect(self._show_orders)
+        self.orders = OrdersTable("Orders: select an episode above")
 
         charts = QHBoxLayout()
         charts.addWidget(self.bars)
@@ -98,14 +103,16 @@ class EvaluationView(QWidget):
         episodes_box = QWidget()
         episodes_layout = QVBoxLayout(episodes_box)
         episodes_layout.setContentsMargins(0, 0, 0, 0)
-        episodes_layout.addWidget(QLabel("Episodes (double-click to replay; columns sortable)"))
+        episodes_layout.addWidget(QLabel("Episodes (select one to see its orders, double-click to replay; columns "
+                                         "sortable)"))
         episodes_layout.addWidget(self.episodes)
 
         splitter = QSplitter(Qt.Orientation.Vertical)
         splitter.addWidget(self.summary)
         splitter.addWidget(charts_widget)
         splitter.addWidget(episodes_box)
-        splitter.setSizes([260, 300, 260])
+        splitter.addWidget(self.orders)
+        splitter.setSizes([240, 280, 220, 220])
 
         layout = QVBoxLayout(self)
         layout.addWidget(self.verdict)
@@ -132,12 +139,15 @@ class EvaluationView(QWidget):
         self.progress.setValue(done)
 
     def load(self, result, cfg=None):
+        selected = self.episodes.selectionModel().selectedRows()
+        selected = self.episodes.item(selected[0].row(), 0).data(Qt.ItemDataRole.UserRole) if selected else 0
         self.result = result
         self.progress.hide()
         self._verdict(result, cfg)
         self._summary(result)
         self._charts(result)
         self._episodes(result)
+        self._select_episode(selected)
 
     # Verdict ----------------------------------------------------------------
 
@@ -262,6 +272,31 @@ class EvaluationView(QWidget):
                 self.episodes.setItem(row, col, item)
         self.episodes.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
         self.episodes.setSortingEnabled(True)
+
+    def _select_episode(self, index):
+        """Selects the episode with this index (the first one if it is gone)."""
+        rows = self.episodes.rowCount()
+        for row in range(rows):
+            if self.episodes.item(row, 0).data(Qt.ItemDataRole.UserRole) == index:
+                self.episodes.selectRow(row)
+                return
+        if rows:
+            self.episodes.selectRow(0)
+        else:
+            self._show_orders()
+
+    def _show_orders(self):
+        rows = self.episodes.selectionModel().selectedRows() if self.result else []
+        if not rows:
+            self.orders.set_title("Orders: select an episode above")
+            self.orders.clear()
+            return
+        index = self.episodes.item(rows[0].row(), 0).data(Qt.ItemDataRole.UserRole)
+        base = self.result["records"][self.result["baseline"]][index]
+        start = datetime.fromtimestamp(base["start_ts"], tz=timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+        self.orders.set_title("Orders of episode %d (started %s UTC, %s %s)" % (
+            index + 1, start, base["side"].lower(), fmt(base["inventory"], 4)))
+        self.orders.set_rows(episode_rows(self.result["records"], self.result["strategies"], index))
 
     def _open_episode(self, row, column):
         if self.result is None:

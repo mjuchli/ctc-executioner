@@ -72,3 +72,41 @@ def test_session_runs_agentless_episodes_on_the_live_book():
     for rs in recs.values():
         assert all(abs(r["qty_executed"] - cfg.env.inventory) < 1e-9 for r in rs)
     assert "summary" in session.state["result"]
+
+
+def test_once_runs_a_single_execution_and_ends():
+    cfg = small_config()
+    book = LiveOrderbook("fake", "X/USD", interval_ms=1000, depth=10)
+    stop = threading.Event()
+    t = threading.Thread(target=feed, args=(book, 400, stop))
+    t.start()
+    session = PaperSession(cfg, book, every_s=300.0, max_episodes=1, baselines=False)
+    session.start()
+    session.thread.join(20)
+    stop.set()
+    t.join()
+    assert not session.thread.is_alive() and session.state["status"] == "stopped"
+    assert session.state["episodes_done"] == 1 and list(session.records) == [MARKET_NOW]
+
+
+def test_last_execution_keeps_its_orders_for_the_table():
+    from ctc_app.ui.orders_table import order_rows
+
+    cfg = small_config()
+    book = LiveOrderbook("fake", "X/USD", interval_ms=1000, depth=10)
+    stop = threading.Event()
+    t = threading.Thread(target=feed, args=(book, 400, stop))
+    t.start()
+    session = PaperSession(cfg, book, every_s=300.0, max_episodes=1)
+    session.start()
+    session.thread.join(20)
+    stop.set()
+    t.join()
+    last = session.state["last_episode"]
+    assert session.state["episode"] is None and last["orders"] == {}
+    # every strategy's steps, as in its record
+    assert set(last["steps"]) == set(session.records)
+    for name, recs in session.records.items():
+        rows = order_rows(name, last["steps"][name], last["start_ts"], last["horizon"])
+        assert len(rows) == len(recs[0]["steps"])
+        assert rows[-1][-1] == "filled" or recs[0]["qty_unexecuted"] > 0

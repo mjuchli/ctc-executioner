@@ -1,25 +1,22 @@
-"""Paper trading tab: the live order book and the orders the agent places.
+"""Paper trading tab: the live order book and the orders of a paper trading
+job (see core/paper.py; started with ▶ Paper trade, set up in Setup → Paper).
 
-Nothing is sent to an exchange (see core/paper.py). The chart shows the depth
-of the live book in bps from the mid price, with the price of every strategy's
-current limit order; the agent's order is the bold line.
+Nothing is sent to an exchange. The left chart shows the depth of the live
+book in bps from the mid price, with the price of every strategy's current
+limit order; the agent's order is the bold line.
 """
 
 import time
 
 import numpy as np
 import pyqtgraph as pg
-from PySide6.QtCore import QObject, QRunnable, Qt, QTimer, Signal
+from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
     QAbstractItemView,
-    QCheckBox,
-    QComboBox,
-    QDoubleSpinBox,
     QGridLayout,
     QHBoxLayout,
     QHeaderView,
     QLabel,
-    QLineEdit,
     QPushButton,
     QTableWidget,
     QTableWidgetItem,
@@ -27,84 +24,35 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from ctc_app.core import paper_launch
-from ctc_app.core.config import SIM_VERSION
 from ctc_app.core.episodes import AGENT, MARKET_NOW
-from ctc_app.core.runs import list_runs
 from ctc_app.ui.common import fmt, muted_color, note, short_name, strategy_color, style_plot
+from ctc_app.ui.orders_table import OrdersTable, order_rows
 
-COLUMNS = ["Strategy", "Order now", "Filled", "Avg fill price", "Episodes", "Mean quality (bps)"]
+COLUMNS = ["Strategy", "Order now", "Filled", "Avg fill price", "Executions", "Mean quality (bps)"]
 BID_COLOR, ASK_COLOR = "#0072B2", "#D55E00"
-
-
-class _Signals(QObject):
-    done = Signal(object)
-    failed = Signal(str)
-
-
-class _StartTask(QRunnable):
-    def __init__(self, run, venue, symbol, every_s, with_agent):
-        super().__init__()
-        self.args = (run, venue, symbol, every_s, with_agent)
-        self.signals = _Signals()
-
-    def run(self):
-        try:
-            self.signals.done.emit(paper_launch.start(*self.args))
-        except Exception as e:
-            self.signals.failed.emit(str(e))
+IDLE = ("No paper trading job shown. Set it up in Setup → Paper and start it with ▶ Paper trade in the toolbar; "
+        "a running job is shown here (or pick one in the Jobs panel).")
 
 
 class PaperView(QWidget):
-    openRun = Signal(object)  # the paper run folder, to see its evaluation
-    log = Signal(str)
+    openResults = Signal()  # the shown job's results, in the Evaluation tab
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.handle = None
-        self._starting = False
-        self._runs = []
+        self.entry = None
 
-        self.run_choice = QComboBox()
-        self.run_choice.setToolTip("The run whose model and settings trade. Its environment settings (side, "
-                                   "inventory, horizon, price levels) are used as trained.")
-        self.venue = QComboBox()
-        self.venue.setEditable(True)
-        self.venue.addItems(["bitfinex", "kraken", "bybit"])
-        self.symbol = QLineEdit("BTC/USD")
-        self.every = QDoubleSpinBox()
-        self.every.setRange(0.5, 120)
-        self.every.setValue(5)
-        self.every.setSuffix(" min")
-        self.every.setToolTip("Time between episode starts. At least the episode horizon plus a margin.")
-        self.with_agent = QCheckBox("with agent")
-        self.with_agent.setChecked(True)
-        self.with_agent.setToolTip("Untick to watch only the baselines (no model needed).")
-        self.start_button = QPushButton("▶ Start paper trading")
-        self.stop_button = QPushButton("■ Stop")
-        self.results_button = QPushButton("Open results")
-        self.results_button.setToolTip("Show this session's episodes in the Evaluation tab (agent vs baselines).")
-        self.start_button.clicked.connect(self.start)
-        self.stop_button.clicked.connect(self.stop)
-        self.results_button.clicked.connect(self._open_results)
-
-        bar = QHBoxLayout()
-        for label, widget in [("Run", self.run_choice), ("Venue", self.venue), ("Pair", self.symbol),
-                              ("New episode every", self.every)]:
-            bar.addWidget(QLabel(label))
-            bar.addWidget(widget)
-        bar.addWidget(self.with_agent)
-        bar.addWidget(self.start_button)
-        bar.addWidget(self.stop_button)
-        bar.addWidget(self.results_button)
-        bar.addStretch(1)
-
-        self.status = QLabel("Not running.")
+        self.status = QLabel(IDLE)
         self.status.setWordWrap(True)
+        self.results_button = QPushButton("Open results")
+        self.results_button.setToolTip("Show this job's executions in the Evaluation tab (agent vs baselines).")
+        self.results_button.clicked.connect(self.openResults)
+        top = QHBoxLayout()
+        top.addWidget(self.status, 1)
+        top.addWidget(self.results_button)
 
         # Depth of the book around the mid price.
         self.depth_plot = style_plot(pg.PlotWidget(), "Live order book: cumulative size by distance from the mid",
-                                     "size (BTC, cumulative)", "bps from mid", legend=False)
+                                     "size (cumulative)", "bps from mid", legend=False)
         self.bids = pg.PlotDataItem(pen=pg.mkPen(BID_COLOR, width=2), fillLevel=0, brush=pg.mkBrush(BID_COLOR + "44"))
         self.asks = pg.PlotDataItem(pen=pg.mkPen(ASK_COLOR, width=2), fillLevel=0, brush=pg.mkBrush(ASK_COLOR + "44"))
         self.depth_plot.addItem(self.bids)
@@ -129,135 +77,81 @@ class PaperView(QWidget):
         self.table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
         self.table.horizontalHeader().setStretchLastSection(True)
         self.table.setMaximumHeight(330)
+        self.orders = OrdersTable("Orders of the current execution")
 
         grid = QGridLayout()
         grid.addWidget(self.depth_plot, 0, 0)
         grid.addWidget(self.price_plot, 0, 1)
         layout = QVBoxLayout(self)
-        layout.addLayout(bar)
+        layout.addLayout(top)
         layout.addWidget(note(
-            "Paper trading: the agent and the baselines trade the <b>live</b> order book with simulated fills. "
-            "Nothing is sent to the exchange. Every strategy trades the same episodes, so they can be compared. "
-            "Fills are simulated like in a backtest (against the book states that follow the order)."
+            "Paper trading: simulated trades on the <b>live</b> order book; nothing is sent to the exchange. With "
+            "baselines, every strategy trades the same executions, so they can be compared. Fills are simulated "
+            "like in a backtest (against the book states that follow the order)."
         ))
-        layout.addWidget(self.status)
         layout.addLayout(grid, 1)
-        layout.addWidget(self.table)
+        tables = QHBoxLayout()
+        tables.addWidget(self.table, 1)
+        tables.addWidget(self.orders, 1)
+        layout.addLayout(tables)
+        self.results_button.setEnabled(False)
 
-        self._timer = QTimer(self)
-        self._timer.timeout.connect(self.refresh)
-        self._timer.start(500)
-        self._update_buttons()
+    # Showing a job -------------------------------------------------------------
 
-    # Control -----------------------------------------------------------------
+    def show_entry(self, entry):
+        self.entry = entry
+        self.clear()
+        if entry.paper_view:
+            self.update_view(entry.paper_view)
+        else:
+            self.status.setText("Job #%d (%s): starting…" % (entry.id, entry.name))
+        self.results_button.setEnabled(entry.eval_result is not None)
 
-    def refresh_runs(self):
-        current = self.run_choice.currentData()
-        self._runs = [r for r in list_runs() if _usable(r)]
-        self.run_choice.blockSignals(True)
-        self.run_choice.clear()
-        for r in self._runs:
-            self.run_choice.addItem(r.name, r.name)
-        i = self.run_choice.findData(current)
-        self.run_choice.setCurrentIndex(max(i, 0))
-        self.run_choice.blockSignals(False)
-        if not self._runs and not self.handle:
-            self.status.setText("No run with a trained model of the current simulator version (%d) found in the runs "
-                                "folder. Train one first (Train + Evaluate), then come back." % SIM_VERSION)
-        self._update_buttons()
+    def clear(self):
+        self.bids.setData([], [])
+        self.asks.setData([], [])
+        self.mid_line.setData([], [])
+        self.fill_points.setData([], [])
+        self.agent_price.hide()
+        for line in self._order_lines.values():
+            line.hide()
+        self.table.setRowCount(0)
+        self.orders.clear()
+        self.status.setText(IDLE if self.entry is None else "")
 
-    def showEvent(self, event):
-        super().showEvent(event)
-        if not self.handle:
-            self.refresh_runs()
-
-    def start(self):
-        if self.handle or self._starting or not self._runs:
-            return
-        run = next((r for r in self._runs if r.name == self.run_choice.currentData()), None)
-        if run is None:
-            return
-        cfg = run.config()
-        every_s = max(self.every.value() * 60, cfg.env.horizon + 30)
-        self._starting = True
-        self.status.setText("Loading the model and connecting…")
-        self._update_buttons()
-        task = _StartTask(run, self.venue.currentText().strip(), self.symbol.text().strip(), every_s,
-                          self.with_agent.isChecked())
-        task.signals.done.connect(self._started)
-        task.signals.failed.connect(self._start_failed)
-        self._task = task
-        from PySide6.QtCore import QThreadPool
-
-        QThreadPool.globalInstance().start(task)
-
-    def _started(self, handle):
-        self._starting = False
-        self.handle = handle
-        self.log.emit("Paper trading started into %s" % handle.run.path)
-        self._update_buttons()
-
-    def _start_failed(self, message):
-        self._starting = False
-        self.status.setText("Could not start: %s" % message)
-        self.log.emit("Paper trading could not start: %s" % message)
-        self._update_buttons()
-
-    def stop(self):
-        if not self.handle:
-            return
-        self.status.setText("Stopping…")
-        self.handle.stop()
-        self.log.emit("Paper trading stopped (%s)" % self.handle.run.path)
-        self._final = self.handle
-        self.handle = None
-        self.status.setText("Stopped. Results: %s" % self._final.run.name)
-        self._update_buttons()
-
-    def shutdown(self):
-        if self.handle:
-            self.handle.stop()
-            self.handle = None
-
-    def _open_results(self):
-        h = self.handle or getattr(self, "_final", None)
-        if h:
-            self.openRun.emit(h.run)
-
-    def _update_buttons(self):
-        running = self.handle is not None
-        self.start_button.setEnabled(not running and not self._starting and bool(self._runs))
-        self.stop_button.setEnabled(running)
-        self.results_button.setEnabled(running or hasattr(self, "_final"))
-        for w in (self.run_choice, self.venue, self.symbol, self.every, self.with_agent):
-            w.setEnabled(not running and not self._starting)
-
-    # Display -----------------------------------------------------------------
-
-    def refresh(self):
-        h = self.handle
-        if not h or not self.isVisible():
-            return
-        state = h.session.state
-        view = h.book.view(levels=h.book.depth, history=300)
-        episode = state.get("episode")
+    def update_view(self, event):
+        entry = self.entry
+        state, view = event["state"], event["book"]
+        running_episode = state.get("episode")
+        # After an execution ends, its orders and fills stay shown until the next one.
+        episode = running_episode or state.get("last_episode")
+        self.results_button.setEnabled(entry is not None and entry.eval_result is not None)
+        head = "<b>%s %s</b>" % (event["venue"], event["symbol"])
+        if entry is not None:
+            head = "Job #%d · %s" % (entry.id, head)
+            if entry.status not in ("running", "stopping"):
+                head += " · job %s" % entry.status
         if state["status"] == "error":
-            self.status.setText("Error: " + state["message"][-400:])
+            self.status.setText(head + " · error: " + state["message"][-400:])
             return
         if view is None:
-            self.status.setText("Connecting to %s %s … no book yet." % (h.book.venue, h.book.symbol))
+            self.status.setText(head + " · connecting… no book yet")
             return
-        age = time.time() - view["ts"]
-        parts = ["<b>%s %s</b>" % (h.book.venue, h.book.symbol), "%d book updates" % h.feed.updates,
-                 "episodes done: %d" % state["episodes_done"], state["status"]]
+        parts = [head, "%d book updates" % event["updates"], "executions done: %d" % state["episodes_done"],
+                 state["status"]]
+        if running_episode and running_episode.get("decision_clock"):
+            left = episode["start_ts"] + episode["horizon"] - view["ts"]
+            parts.append("%.0f s left in this execution" % max(left, 0))
         if state["message"]:
             parts.append(state["message"])
-        if age > 10:
-            parts.append("<b>⚠ no new book for %.0f s</b>" % age)
+        running = entry is None or entry.status in ("running", "stopping")
+        if running and time.time() - view["ts"] > 10:
+            parts.append("<b>⚠ no new book for %.0f s</b>" % (time.time() - view["ts"]))
         self.status.setText(" · ".join(parts))
         self._draw_book(view, episode)
         self._draw_price(view, episode)
-        self._fill_table(state, episode)
+        self._fill_table(state, episode, event.get("stats") or {})
+        self._fill_orders(episode, running_episode is not None)
 
     def _draw_book(self, view, episode):
         bids = np.array(view["bids"], dtype=float)
@@ -288,7 +182,7 @@ class PaperView(QWidget):
 
     def _draw_price(self, view, episode):
         now = view["ts"]
-        self.mid_line.setData(view["mid_ts"] - now, view["mid"])
+        self.mid_line.setData(np.asarray(view["mid_ts"]) - now, np.asarray(view["mid"], dtype=float))
         orders = (episode or {}).get("orders") or {}
         agent = orders.get(AGENT)
         low, high = float(np.nanmin(view["mid"])), float(np.nanmax(view["mid"]))
@@ -303,37 +197,41 @@ class PaperView(QWidget):
         fills = ((episode or {}).get("fills") or {}).get(AGENT) or []
         self.fill_points.setData([f[2] - now for f in fills], [f[0] for f in fills])
 
-    def _fill_table(self, state, episode):
-        result = state.get("result")
-        names = list(((episode or {}).get("orders") or {}).keys())
-        if not names and result:
-            names = [n for n in result["strategies"] if n != MARKET_NOW]
-        rows = [MARKET_NOW] + names if (episode or result) else []
-        rows = list(dict.fromkeys(rows))
+    def _fill_table(self, state, episode, stats):
+        orders = (episode or {}).get("orders") or {}
+        names = [AGENT, MARKET_NOW] + list(orders) + list(stats)
+        names = [n for n in names if n in orders or n in stats or n == MARKET_NOW]
+        rows = list(dict.fromkeys(names)) if (orders or stats) else []
         self.table.setRowCount(len(rows))
         for r, name in enumerate(rows):
-            order = ((episode or {}).get("orders") or {}).get(name)
+            order = orders.get(name)
             fills = ((episode or {}).get("fills") or {}).get(name) or []
             qty = sum(f[1] for f in fills)
             avg = sum(f[0] * f[1] for f in fills) / qty if qty else None
-            records = (result or {}).get("records", {}).get(name, [])
-            quality = np.mean([x["quality_bps"] for x in records]) if records else None
+            n, quality = stats.get(name, [0, None])
             if order:
                 what = "market" if order["type"] == "market" else "limit %s @ %s" % (order["level"], fmt(order["price"], 2))
             else:
                 what = "–"
-            values = [short_name(name), what, fmt(qty, 3) if fills else "–", fmt(avg, 2) if avg else "–",
-                      str(len(records)), fmt(quality, 2, signed=True) if quality is not None else "–"]
+            values = [short_name(name), what, fmt(qty, 4) if fills else "–", fmt(avg, 2) if avg else "–",
+                      str(n), fmt(quality, 2, signed=True) if quality is not None else "–"]
             for c, v in enumerate(values):
                 item = QTableWidgetItem(v)
                 if c == 0:
                     item.setForeground(pg.mkColor(strategy_color(name)))
                 self.table.setItem(r, c, item)
 
-
-def _usable(run):
-    """Runs with a model of the current simulator version."""
-    try:
-        return run.has_model() and run.config().sim_version == SIM_VERSION
-    except Exception:
-        return False
+    def _fill_orders(self, episode, running):
+        if not episode:
+            self.orders.clear()
+            return
+        steps = episode.get("steps") or {}
+        pending = episode.get("orders") or {}
+        names = sorted(set(steps) | set(pending), key=lambda n: (n != AGENT, n != MARKET_NOW))
+        rows = []
+        for name in names:
+            rows += order_rows(name, steps.get(name) or [], episode["start_ts"], episode["horizon"], pending.get(name))
+        rows.sort(key=lambda r: -int(r[1]))  # newest decision first (stable: agent first within a step)
+        self.orders.set_title("Orders of the %s execution (started %s UTC)" % (
+            "current" if running else "last", time.strftime("%H:%M:%S", time.gmtime(episode["start_ts"]))))
+        self.orders.set_rows(rows)

@@ -160,13 +160,22 @@ exchanges can be added without touching the rest of the app.
 
 ### Paper trading
 
-The **Paper trading** tab lets a trained agent (and the baselines) trade the live order book of an exchange
-with simulated fills; nothing is sent to the exchange. Pick a run with a model, the venue and pair, and start:
-you see the live book, the price of every strategy's current order, and the results so far, which open in the
-Evaluation tab like a backtest. Without the app:
+Paper trading lets a trained agent (and the baselines) trade the live order book of an exchange with simulated
+fills; nothing is sent to the exchange.
+
+1. **Setup → Paper**: pick the market and pair (e.g. bitfinex BTC/USD; any venue ccxt supports, starts as
+   the pair selected in Data → Market data), the model (or "None" for the baselines only), and **Once, right
+   away** or **Repeat every N min**. With a model, side, quantity and timing are the ones it was trained with; without one you
+   set them.
+2. **▶ Paper trade** in the toolbar. The job appears in the Jobs panel; the **Paper trading** tab shows the
+   live book with every strategy's order, the mid price with the agent's order and fills, and the results so
+   far, and every order placed (one row per decision: limit price, quantity left, filled, status). **Open
+   results** shows them in the Evaluation tab, like a backtest; selecting an episode there lists its orders.
+
+Without the app:
 
 ```bash
-python -m ctc_app.core.paper_launch --run runs/<run> --venue bitfinex --symbol BTC/USD --every 300
+python -m ctc_app.core.paper_launch --run runs/<run> --venue bitfinex --symbol BTC/USD --once
 ```
 
 Trade backfill, trade-based fills and sim-vs-live comparison are designed in

@@ -170,6 +170,47 @@ Never delete run folders by pattern in the project's `runs/`.
 
 ## Log
 
+### 2026-12-09 — Paper trading as a job (setup like training)
+
+User feedback: charts good, starting was unintuitive; should work like
+training. Agreed flow (user confirmed all points):
+- Setup panel → new tab **Paper** (`ui/paper_setup.py`): model (runs with a
+  model of the current SIM_VERSION, or "None (baselines only)"), "Baselines
+  trade alongside", trade (side, quantity, within, decide every; locked to
+  the model's training values when a model is chosen, free without one),
+  When: **Once, right away** (one execution, then the job ends) or **Repeat
+  every N min**. Market/pair: own editable venue + pair fields in the Paper
+  tab (PaperConfig.venue/symbol; empty → default from
+  `MarketDataPage.live_pair()`); a note shows when a model was trained on
+  another market (2026-12-09, user asked to pick the pair in the tab).
+- `config.PaperConfig` (venue, symbol, model, mode, every_min, baselines, side, inventory,
+  horizon, step_seconds) is part of RunConfig (saved with runs and restored).
+- Toolbar **▶ Paper trade** → `MainWindow.start_paper` → job kind `PAPER`
+  (`worker.py`) → `paper.run_job` (feed + session in the job process; emits
+  `paper_view` every 0.5 s, `paper_episode` with the result after each
+  execution). JobEntry keeps `paper_view`, `paper_done`, `eval_result`.
+- Paper trading tab (`ui/paper_view.py`) is display-only for the shown job
+  (charts + table, agent first; "Open results" → Evaluation tab).
+- Old in-app session (`paper_launch.start`, PaperHandle) removed; the CLI
+  (`python -m ctc_app.core.paper_launch --run … --once` or
+  `--baselines-only --side BUY --quantity 0.5`) runs `paper.run_job`.
+- Verified: offscreen app drive (isolated settings/runs/data), model
+  20261203-020112-run (QR-DQN, buy 1 BTC / 100 s), Once: job finished after
+  1/1 execution in 2:12, results in Evaluation. 68 tests pass.
+- Orders tables (2026-12-09, user: "see the orders placed, maybe in a
+  table"): `ui/orders_table.py` (OrdersTable + order_rows/episode_rows; one
+  row per decision step from the record's step infos: placed UTC, market or
+  limit level, price, quantity left, filled, avg fill, status
+  filled/partial/unfilled/open; strategy filter). Evaluation tab: below the
+  episodes, shows the selected episode (selection kept across reloads).
+  Paper trading tab: next to the strategy table, newest step first; the
+  session state now has `episode.steps` (per strategy, incl. market now),
+  `orders[*].i/placed`, and `last_episode` (kept after an execution ends, so
+  charts and orders stay until the next one; fixes the earlier "charts
+  clear" issue). Verified live (bitfinex, Once, 2:12) + test
+  `test_last_execution_keeps_its_orders_for_the_table`; 69 tests pass.
+- Small thing noticed: toolbar "Model: new" label is about training.
+
 ### 2026-12-08 — Paper trading, first version (live book + agent orders)
 
 Decision (user): build paper trading on its own, exchange paper modes set
