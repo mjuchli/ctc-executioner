@@ -32,7 +32,7 @@ class ReplayView(QWidget):
     EMPTY = (
         "<b>No episode selected.</b> Pick one to replay: double-click a row in the <b>Episodes</b> table of "
         "the Evaluation tab, or click a dot in the <b>Execution quality</b> chart of the Training tab. "
-        "(Run a training or open a run under Runs first.)"
+        "(Run a training or open a run under History first.)"
     )
 
     def __init__(self, parent=None):

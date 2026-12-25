@@ -34,6 +34,23 @@ LEGACY = {"level_unit": "usd", "market_impact": "step", "fill_model": "original"
 INPUTS = {"features": "feature representation", "smoothing": "smoothing", "smoothing_window": "smoothing window"}
 
 
+def model_file_problem(path):
+    """Why the file at path is not a complete saved model, or "" if it looks like one. Cheap: reads only the
+    archive's directory. A job killed while it was saving leaves a truncated archive, and which of its
+    contents Python then finds depends on what happens to be at the end of the file."""
+    import zipfile
+
+    try:
+        with zipfile.ZipFile(path) as archive:
+            names = set(archive.namelist())
+    except (OSError, zipfile.BadZipFile) as e:
+        return "not a readable archive (%s)" % e
+    missing = [n for n in ("data", "policy.pth") if n not in names]
+    if missing:
+        return "incomplete (no %s): the job that saved it was probably stopped while saving" % ", ".join(missing)
+    return ""
+
+
 def check_model(path, cfg):
     """(errors, warnings) for continuing training or evaluating the model at
     path with RunConfig cfg. Errors make loading fail or are certain to be
@@ -43,6 +60,9 @@ def check_model(path, cfg):
     errors, warnings = [], []
     if not os.path.exists(path):
         return ["Model file not found: %s" % path], []
+    problem = model_file_problem(path)
+    if problem:
+        return ["The model file %s is %s." % (path, problem)], []
     try:
         data, _, _ = load_from_zip_file(path, load_data=True, custom_objects={"policy_kwargs": {}}, device="cpu")
     except Exception as e:

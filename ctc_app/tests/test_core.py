@@ -367,3 +367,26 @@ def test_untouched_old_default_baselines_are_upgraded():
     custom = RunConfig()
     custom.eval.limit_levels = [0, 3]
     assert custom.upgrade_defaults() == [] and custom.eval.limit_levels == [0, 3]
+
+
+def test_a_trained_model_is_saved_whole_and_without_leftovers(tmp_path):
+    """Saving goes through a partial file that is renamed, so a job killed while saving cannot leave a
+    half-written model.zip; the saved model passes the completeness check."""
+    import os
+
+    from ctc_app.core import engine
+    from ctc_app.core.compat import check_model, model_file_problem
+    from ctc_app.core.config import RunConfig
+    from ctc_app.core.runs import Run
+
+    cfg = RunConfig(name="save")
+    cfg.data.source = "synthetic"
+    cfg.env.horizon, cfg.env.step_seconds, cfg.env.lookback, cfg.env.book_size = 20, 10, 5, 5
+    cfg.env.level_min, cfg.env.level_max = -2, 2
+    cfg.train.algorithm, cfg.train.device = "DQN", "cpu"
+    cfg.train.episodes, cfg.train.learning_starts, cfg.train.lstm_units = 6, 5, 16
+    run = Run.create(cfg, root=str(tmp_path))
+    engine.train(cfg, run, lambda event: None, lambda: False)
+    assert os.path.exists(run.model_path) and model_file_problem(run.model_path) == ""
+    assert sorted(f for f in os.listdir(run.path) if f.endswith(".zip")) == ["model.zip"]
+    assert check_model(run.model_path, cfg) == ([], [])

@@ -11,6 +11,7 @@ Events:
     {"type": "eval_done", "result": {"summary", "comparisons", "records", ...}}
 """
 
+import os
 import random
 import time
 
@@ -206,7 +207,10 @@ def train(cfg, run, emit, should_stop=lambda: False):
 
     model_path = run.model_path if run is not None else None
     if model_path:
-        model.save(model_path)
+        # Write beside it and rename, so that a job killed while saving cannot leave a half-written model.zip.
+        partial = model_path[:-len(".zip")] + ".partial.zip"
+        model.save(partial)
+        os.replace(partial, model_path)
         emit({"type": "log", "message": "Saved model to %s" % model_path})
     emit({"type": "train_done", "episodes": progress.done, "model_path": model_path, "stopped": progress.stopped})
     return model

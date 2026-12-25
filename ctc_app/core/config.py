@@ -290,6 +290,11 @@ class PaperConfig:
 @dataclass
 class RunConfig:
     name: str = setting("run", "Name of the run, used in the run folder name.")
+    strategy: str = setting(
+        "execution", "What the agent does. execution: trade a given quantity as well as possible within a time "
+                     "limit. market making: quote both sides of the book (planned, not implemented yet).",
+        choices=["execution", "market making"],
+    )
     data: DataConfig = field(default_factory=DataConfig)
     env: EnvConfig = field(default_factory=EnvConfig)
     train: TrainConfig = field(default_factory=TrainConfig)
@@ -308,6 +313,7 @@ class RunConfig:
 
         return RunConfig(
             name=d.get("name", "run"),
+            strategy=d.get("strategy", "execution"),
             data=build(DataConfig, d.get("data")),
             env=build(EnvConfig, d.get("env")),
             train=build(TrainConfig, d.get("train")),
