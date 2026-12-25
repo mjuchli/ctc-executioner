@@ -1,19 +1,19 @@
-"""Main window: panels, run controls and job event handling."""
+"""Main window: the Run page (pipeline on the left, the shown job's results on the right), the History
+page (the saved runs), the Data page, and the Jobs/Log dock. Also job event handling."""
 
 import copy
 import json
-import os
 
 from PySide6.QtCore import Qt, QTimer
-from PySide6.QtGui import QAction, QKeySequence
+from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QDockWidget,
     QLabel,
     QMainWindow,
     QMessageBox,
     QPlainTextEdit,
+    QSplitter,
     QTabWidget,
-    QToolBar,
 )
 
 from ctc_app.core import jobs
@@ -21,71 +21,75 @@ from ctc_app.core.config import RunConfig
 from ctc_app.core.episodes import AGENT
 from ctc_app.core.worker import EVALUATE, PAPER, TRAIN, TRAIN_EVALUATE
 from ctc_app.ui.common import app_settings
-from ctc_app.ui.data_panel import DataPanel
+from ctc_app.ui.data_page import DataPage
+from ctc_app.ui.data_source import DataSource
 from ctc_app.ui.evaluation_view import EvaluationView
 from ctc_app.ui.jobs_panel import KIND_NAMES, JobsPanel
-from ctc_app.ui.paper_setup import PaperSetup
 from ctc_app.ui.paper_view import PaperView
+from ctc_app.ui.pipeline import PipelineView, paper_job_config
 from ctc_app.ui.replay_view import ReplayView
 from ctc_app.ui.runs_view import RunsView
-from ctc_app.ui.settings_panel import SettingsPanel
+from ctc_app.ui.settings_panel import Settings
 from ctc_app.ui.training_view import TrainingView
 
-DEFAULT_TRAIN = "data/events/ob-train.tsv"
-DEFAULT_TEST = "data/events/ob-test.tsv"
+TITLE = "CTC Executioner"
 
 
 class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
-        self.setWindowTitle("CTC Executioner — Backtesting")
+        self.setWindowTitle(TITLE)
         self.resize(1500, 950)
         self.jobs = jobs.JobManager()
         self.shown = None  # the job whose progress the views show
+        self._chains = {}  # id of a training job -> config of the paper trading job that follows it
 
-        self.data = DataPanel()
-        self.settings = SettingsPanel()
-        self.settings.data_provider = self.data.apply_to
-        self.model_choice = self.settings._editors[("train", "init_model")][0]
-        self.model_choice.config_provider = lambda: self.current_config()[0]
+        self.settings = Settings()
+        self.source = DataSource()
+        self.pipeline = PipelineView(self.settings, self.source)
         self.training = TrainingView()
         self.evaluation = EvaluationView()
         self.replay = ReplayView()
-        self.runs = RunsView()
         self.paper = PaperView()
+        self.runs = RunsView()
+        self.data_page = DataPage()
         self.log_view = QPlainTextEdit()
         self.log_view.setReadOnly(True)
         self.log_view.setMaximumBlockCount(5000)
 
-        side = QTabWidget()
-        side.addTab(self.data, "Data")
-        side.addTab(self.settings, "Settings")
-        self.paper_setup = PaperSetup(self.data.market.live_pair)
-        side.addTab(self.paper_setup, "Paper")
-        dock = QDockWidget("Setup")
-        dock.setObjectName("setup")
-        dock.setWidget(side)
-        dock.setFeatures(
-            QDockWidget.DockWidgetFeature.DockWidgetMovable | QDockWidget.DockWidgetFeature.DockWidgetClosable
-        )
-        dock.setMinimumWidth(440)
-        self.addDockWidget(Qt.DockWidgetArea.LeftDockWidgetArea, dock)
-
+        # Results of the job shown (or run opened).
         self.tabs = QTabWidget()
         self.tabs.addTab(self.training, "Training")
         self.tabs.addTab(self.evaluation, "Evaluation")
         self.tabs.addTab(self.replay, "Episode replay")
         self.tabs.addTab(self.paper, "Paper trading")
-        self.tabs.addTab(self.runs, "Runs")
-        self.tabs.addTab(self.log_view, "Log")
-        self.setCentralWidget(self.tabs)
         self.tabs.currentChanged.connect(self._tab_changed)
+        self._paper_tab(False)
+
+        self.run_page = QSplitter(Qt.Orientation.Horizontal)
+        self.run_page.addWidget(self.pipeline)
+        self.run_page.addWidget(self.tabs)
+        self.run_page.setStretchFactor(0, 0)
+        self.run_page.setStretchFactor(1, 1)
+        self.run_page.setSizes([480, 1020])
+        self.run_page.setChildrenCollapsible(False)
+        self.pipeline.setMinimumWidth(430)
+
+        self.pages = QTabWidget()
+        self.pages.addTab(self.run_page, "Run")
+        self.pages.addTab(self.runs, "History")
+        self.pages.addTab(self.data_page, "Data")
+        self.pages.currentChanged.connect(self._page_changed)
+        self.setCentralWidget(self.pages)
 
         self.jobs_panel = JobsPanel(self.jobs)
         self.jobs_panel.showRequested.connect(self.show_job)
-        self.jobs_dock = QDockWidget("Jobs")
+        self.dock_tabs = QTabWidget()
+        self.dock_tabs.addTab(self.jobs_panel, "Jobs")
+        self.dock_tabs.addTab(self.log_view, "Log")
+        self.jobs_dock = QDockWidget("Jobs and log")
         self.jobs_dock.setObjectName("jobs")
-        self.jobs_dock.setWidget(self.jobs_panel)
+        self.jobs_dock.setWidget(self.dock_tabs)
         self.jobs_dock.setFeatures(
             QDockWidget.DockWidgetFeature.DockWidgetMovable | QDockWidget.DockWidgetFeature.DockWidgetClosable
         )
@@ -94,27 +98,25 @@ class MainWindow(QMainWindow):
 
         view = self.menuBar().addMenu("View")
         toggle_jobs = self.jobs_dock.toggleViewAction()
-        toggle_jobs.setText("Jobs panel")
+        toggle_jobs.setText("Jobs and log panel")
         toggle_jobs.setShortcut(QKeySequence("Ctrl+J"))
         view.addAction(toggle_jobs)
-        toggle_setup = dock.toggleViewAction()
-        toggle_setup.setText("Setup panel (data and settings)")
-        view.addAction(toggle_setup)
 
-        self._build_toolbar()
         self.state_label = QLabel("Idle")
         self.statusBar().addPermanentWidget(self.state_label)
+        QShortcut(QKeySequence("Ctrl+R"), self, activated=self.start_run)
+        QShortcut(QKeySequence("Ctrl+."), self, activated=self.stop)
 
-        self.data.changed.connect(self._validate)
-        self.data.log.connect(self.log)
-        self.settings.changed.connect(self._validate)
-        self.settings.presetLoaded.connect(lambda cfg: self.data.set_config(cfg.data))
+        self.pipeline.runRequested.connect(self.start_run)
+        self.pipeline.stopRequested.connect(self.stop)
+        self.data_page.libraryChanged.connect(self.source.refresh)
         self.training.episodeClicked.connect(self._replay_training)
         self.evaluation.episodeRequested.connect(self._replay_evaluation)
         self.runs.openRun.connect(self.open_run)
-        self.paper.openResults.connect(self._paper_results)
         self.runs.useSettings.connect(self.use_run_settings)
         self.runs.evaluateRun.connect(self.evaluate_run)
+        self.runs.paperRun.connect(self.paper_run)
+        self.paper.openResults.connect(self._paper_results)
 
         self._poll = QTimer(self)
         self._poll.timeout.connect(self._tick)
@@ -127,79 +129,21 @@ class MainWindow(QMainWindow):
         self._update_controls()
         QTimer.singleShot(0, self._find_orphans)
 
-    # Toolbar ----------------------------------------------------------------
-
-    def _build_toolbar(self):
-        bar = QToolBar("Run")
-        bar.setObjectName("run")
-        bar.setMovable(False)
-        bar.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextOnly)
-        self.addToolBar(bar)
-        self.act_train_eval = QAction("▶ Train + Evaluate", self)
-        self.act_train_eval.setShortcut(QKeySequence("Ctrl+R"))
-        self.act_train_eval.setToolTip(
-            "Train a new agent on the training files, then evaluate it and all baselines on the test files (Ctrl+R). "
-            "If a job is running, the new one is queued with the current settings."
-        )
-        self.act_train_eval.triggered.connect(lambda: self.start(TRAIN_EVALUATE))
-        self.act_train = QAction("Train only", self)
-        self.act_train.setToolTip("Train without evaluating.")
-        self.act_train.triggered.connect(lambda: self.start(TRAIN))
-        self.act_baselines = QAction("Evaluate baselines", self)
-        self.act_baselines.setToolTip("Evaluate only the baseline strategies on the test files (no agent).")
-        self.act_baselines.triggered.connect(lambda: self.start(EVALUATE))
-        self.act_stop = QAction("■ Stop", self)
-        self.act_stop.setShortcut(QKeySequence("Ctrl+."))
-        self.act_stop.setToolTip(
-            "Stop the job shown in the views after its current episode; the model trained so far is saved "
-            "(Ctrl+.). Use the Jobs panel to stop other jobs or to force a stop."
-        )
-        self.act_stop.triggered.connect(self.stop)
-        self.act_paper = QAction("▶ Paper trade", self)
-        self.act_paper.setToolTip(
-            "Trade on the live order book with simulated fills (nothing is sent to the exchange), as set up in "
-            "Setup → Paper. Runs as a job; watch it in the Paper trading tab."
-        )
-        self.act_paper.triggered.connect(self.start_paper)
-        for a in (self.act_train_eval, self.act_train, self.act_baselines):
-            bar.addAction(a)
-        bar.addSeparator()
-        bar.addAction(self.act_paper)
-        bar.addSeparator()
-        bar.addAction(self.act_stop)
-        bar.addSeparator()
-        self.model_label = QLabel()
-        self.model_label.setToolTip("What the next training does. Change it in Settings → Training → Model.")
-        bar.addWidget(self.model_label)
+    def _paper_tab(self, paper):
+        """The Paper trading tab is shown for paper jobs, the Training tab for the others."""
+        self.tabs.setTabVisible(self.tabs.indexOf(self.paper), paper)
+        self.tabs.setTabVisible(self.tabs.indexOf(self.training), not paper)
 
     def _update_controls(self):
         active, queued = self.jobs.active(), self.jobs.queued()
-        self.act_stop.setEnabled(self.shown is not None and self.shown.status in (jobs.RUNNING, jobs.QUEUED))
-        verb = "Queue" if active else "Start"
-        self.act_train_eval.setText("▶ %s Train + Evaluate" % verb)
+        can_stop = self.shown is not None and self.shown.status in (jobs.RUNNING, jobs.QUEUED)
+        self.pipeline.set_queue_state(bool(active), can_stop)
         self.state_label.setText("%d running · %d queued" % (len(active), len(queued)) if active or queued else "Idle")
 
     # Config ---------------------------------------------------------------
 
-    def current_config(self):
-        cfg = RunConfig()
-        errors = self.settings.apply_to(cfg)
-        self.data.apply_to(cfg.data)
-        self.paper_setup.apply_to(cfg.paper)
-        return cfg, errors
-
-    def _validate(self):
-        cfg, errors = self.current_config()
-        self.settings.show_problems(errors + cfg.validate(), cfg.warnings())
-        self.model_choice.refresh_status()
-        if cfg.train.init_model:
-            name = os.path.basename(os.path.dirname(cfg.train.init_model)) or cfg.train.init_model
-            self.model_label.setText("  Model: continues <b>%s</b>" % name)
-        else:
-            self.model_label.setText("  Model: <b>new</b>")
-
     def _restore_config(self):
-        raw = app_settings().value("last_config")
+        raw, state = app_settings().value("last_config"), app_settings().value("last_plan")
         cfg = None
         if raw:
             try:
@@ -208,61 +152,73 @@ class MainWindow(QMainWindow):
                 cfg = None
         if cfg is None:
             cfg = RunConfig()
-            cfg.data.train_files = [DEFAULT_TRAIN] if os.path.exists(DEFAULT_TRAIN) else []
-            cfg.data.test_files = [DEFAULT_TEST] if os.path.exists(DEFAULT_TEST) else []
+        try:
+            state = json.loads(state) if state else None
+        except ValueError:
+            state = None
         for change in cfg.upgrade_defaults():
             QTimer.singleShot(0, lambda c=change: self.log("Updated setting from an old default: " + c))
-        self.settings.set_config(cfg)
-        self.data.set_config(cfg.data)
-        self.paper_setup.set_config(cfg.paper)
+        self.pipeline.set_config(cfg, state)
 
     def _save_config(self):
-        cfg, _ = self.current_config()
+        cfg, _ = self.pipeline.current_config()
         app_settings().setValue("last_config", json.dumps(cfg.to_dict()))
+        app_settings().setValue("last_plan", json.dumps(self.pipeline.state()))
 
     # Jobs -------------------------------------------------------------------
 
-    def start(self, kind, cfg=None, model_path=None):
-        """Queues a job with the current settings (or cfg); it starts as soon
-        as a slot is free (see the Jobs panel)."""
-        if cfg is None:
-            cfg, errors = self.current_config()
-            if errors:
-                QMessageBox.warning(self, "Settings", "\n".join(errors))
-                return
-        problems = cfg.validate()
-        if kind == EVALUATE:
-            problems = [p for p in problems if "training file" not in p]
+    def start_run(self):
+        """Queues what the pipeline is set up for (see Plan); it starts as soon as a slot is free (see
+        the Jobs panel)."""
+        plan = self.pipeline.plan()
+        cfg, errors = self.pipeline.current_config()
+        problems, _ = self.pipeline.problems_for(plan, cfg, errors)
         if problems:
             QMessageBox.warning(self, "Cannot start", "\n".join(problems))
             return
-        model = model_path or (cfg.train.init_model if kind != EVALUATE else "")
-        if model and not self._model_fits(model, cfg, continuing=kind != EVALUATE):
+        model = cfg.train.init_model
+        if plan.evaluate and plan.source == "paper" and not plan.train:
+            self._start_paper(cfg, model)
             return
+        if model and not self._model_fits(model, cfg, continuing=plan.train):
+            return
+        if plan.train:
+            kind = TRAIN_EVALUATE if plan.evaluate and plan.source == "market" else TRAIN
+        else:
+            kind = EVALUATE
         self._save_config()
-        entry = self.jobs.submit(kind, copy.deepcopy(cfg), model_path)
+        entry = self.jobs.submit(kind, copy.deepcopy(cfg), model if kind == EVALUATE and model else None)
         self.log("Queued job #%d: %s (%s)" % (entry.id, KIND_NAMES[kind], cfg.name))
+        if plan.train and plan.evaluate and plan.source == "paper":
+            self._chains[entry.id] = copy.deepcopy(cfg)
+            self.log("Paper trading of the trained model follows when job #%d has finished." % entry.id)
         self._tick()
 
-    def start_paper(self):
-        """Queues a paper trading job as set up in Setup → Paper."""
-        current, errors = self.current_config()
-        if errors:
-            QMessageBox.warning(self, "Settings", "\n".join(errors))
-            return
-        cfg, model, problems = self.paper_setup.job_config(current)
+    def _start_paper(self, current, model):
+        """Queues a paper trading job: of a saved model (path), or of the baselines only (model empty)."""
+        cfg, problems = paper_job_config(current, model or None)
         if problems:
             QMessageBox.warning(self, "Cannot start paper trading", "\n".join(problems))
-            return
+            return None
         if model and not self._model_fits(model, cfg, continuing=False):
-            return
+            return None
         self._save_config()
-        entry = self.jobs.submit(PAPER, cfg, model)
+        entry = self.jobs.submit(PAPER, cfg, model or None)
         p = cfg.paper
         self.log("Queued job #%d: paper trade %s %g %s on %s (%s)" % (
             entry.id, cfg.env.side.lower(), cfg.env.inventory, cfg.data.symbol, cfg.data.venue,
             "once" if p.mode == "once" else "every %.1f min" % p.every_min))
         self._tick()
+        return entry
+
+    def _after_training(self, entry):
+        """A training job that is followed by paper trading has finished: queue the paper trading."""
+        current = self._chains.pop(entry.id, None)
+        if current is None or entry.status != jobs.FINISHED or not entry.run.has_model():
+            if current is not None:
+                self.log("#%d: no paper trading, the training did not finish." % entry.id)
+            return
+        self._start_paper(current, entry.run.model_path)
 
     def _paper_results(self):
         entry = self.shown
@@ -274,12 +230,17 @@ class MainWindow(QMainWindow):
         """Checks a model against the settings; asks on warnings."""
         from ctc_app.core.compat import check_model
 
-        errors, warnings = check_model(path, cfg)
         what = "continue training from" if continuing else "evaluate"
+        try:
+            errors, warnings = check_model(path, cfg)
+        except Exception as e:
+            QMessageBox.warning(self, "Cannot check the model", "Cannot %s this model:\n%s\n\n%s: %s"
+                                % (what, path, type(e).__name__, e))
+            return False
         if errors:
             advice = (
-                "\n\nTo train a new model, choose \"New model\" in Settings → Training → Model. To keep using "
-                "this model, load its run's settings (Runs tab → select the run → Use settings)."
+                "\n\nTo train a new model, choose \"Configure new\" in the Model card. To keep using this "
+                "model, select it again so that its own settings are loaded."
                 if continuing else ""
             )
             QMessageBox.warning(
@@ -313,12 +274,13 @@ class MainWindow(QMainWindow):
         self.shown = entry
         self.replay.clear()
         self.replay.set_config(entry.config)
+        self._paper_tab(entry.kind == PAPER)
         if entry.kind == PAPER:
             self.paper.show_entry(entry)
             if entry.eval_result is not None:
                 self.evaluation.load(entry.eval_result, entry.config)
             self.tabs.setCurrentWidget(self.paper)
-            self.setWindowTitle("CTC Executioner — job #%d: %s (%s)" % (entry.id, entry.name, entry.status))
+            self.setWindowTitle("%s — job #%d: %s (%s)" % (TITLE, entry.id, entry.name, entry.status))
             self._update_controls()
             return
         running = entry.status in jobs.ACTIVE
@@ -330,7 +292,7 @@ class MainWindow(QMainWindow):
             self.evaluation.set_progress(entry.eval_done, entry.eval_total)
         in_eval = entry.eval_result is not None or (entry.eval_done and not entry.train_target) or entry.kind == EVALUATE
         self.tabs.setCurrentWidget(self.evaluation if in_eval else self.training)
-        self.setWindowTitle("CTC Executioner — job #%d: %s (%s)" % (entry.id, entry.name, entry.status))
+        self.setWindowTitle("%s — job #%d: %s (%s)" % (TITLE, entry.id, entry.name, entry.status))
         self._update_controls()
 
     def _tick(self):
@@ -373,16 +335,21 @@ class MainWindow(QMainWindow):
                 self.evaluation.load(event["result"], entry.config)
                 self.tabs.setCurrentWidget(self.evaluation)
         elif kind == "error":
+            self._chains.pop(entry.id, None)
             self.log("#%d failed:\n%s" % (entry.id, event["traceback"]))
             QMessageBox.critical(self, "Job #%d failed" % entry.id, event["traceback"][-2000:])
         elif kind == "finished":
             self.log("#%d %s: %s" % (entry.id, entry.status, entry.run.path))
             self.runs.refresh()
+            self.pipeline.refresh_models()
+            self.pipeline.refresh()
+            self._after_training(entry)
         elif kind == "ended" and entry.error and entry.status == jobs.FAILED:
             self.log("#%d: %s" % (entry.id, entry.error))
             self.runs.refresh()
+            self._chains.pop(entry.id, None)
         if shown and kind in ("finished", "ended", "error"):
-            self.setWindowTitle("CTC Executioner — job #%d: %s (%s)" % (entry.id, entry.name, entry.status))
+            self.setWindowTitle("%s — job #%d: %s (%s)" % (TITLE, entry.id, entry.name, entry.status))
 
     def _find_orphans(self):
         found = self.jobs.scan_orphans()
@@ -398,7 +365,7 @@ class MainWindow(QMainWindow):
             "They are listed in the Jobs panel, where you can force-stop them." % names,
         )
 
-    # Runs -------------------------------------------------------------------
+    # History (saved runs) --------------------------------------------------
 
     def open_run(self, run):
         self.shown = None
@@ -409,8 +376,9 @@ class MainWindow(QMainWindow):
         except Exception:
             self.replay.set_config(None)
         self._update_controls()
-        self.setWindowTitle("CTC Executioner — run %s" % run.name)
+        self.setWindowTitle("%s — run %s" % (TITLE, run.name))
         cfg = run.config()
+        self._paper_tab(False)
         self.training.load(run.train_episodes(), cfg.train.episodes)
         ev = run.eval()
         if ev:
@@ -418,35 +386,42 @@ class MainWindow(QMainWindow):
             self.tabs.setCurrentWidget(self.evaluation)
         else:
             self.tabs.setCurrentWidget(self.training)
+        self.pages.setCurrentWidget(self.run_page)
         self.log("Opened %s" % run.path)
 
     def use_run_settings(self, run):
         cfg = run.config()
         cfg.train.init_model = ""
-        self.settings.set_config(cfg)
-        self.data.set_config(cfg.data)
+        self.pipeline.set_config(cfg)
+        self.pages.setCurrentWidget(self.run_page)
         self.log("Loaded settings of %s" % run.name)
 
     def evaluate_run(self, run):
+        """Sets the pipeline up to evaluate the run's model; starting it is up to the user."""
         if not run.has_model():
             QMessageBox.information(self, "Evaluate model", "This run has no saved model.")
             return
-        current, errors = self.current_config()
-        if errors:
-            QMessageBox.warning(self, "Settings", "\n".join(errors))
+        self.pipeline.show_evaluate(run)
+        self.pages.setCurrentWidget(self.run_page)
+        self.log("Ready to evaluate the model of %s: choose the test data and press Start." % run.name)
+
+    def paper_run(self, run):
+        if not run.has_model():
+            QMessageBox.information(self, "Paper trade model", "This run has no saved model.")
             return
-        cfg = run.config()  # the model only works with its own environment settings
-        cfg.name = "eval-" + run.name
-        # Test data and evaluation settings from the panels; the training data
-        # of the run stays (for the record).
-        for name in ("source", "folder", "test_files", "venue", "symbol", "test_start", "test_end", "interval_ms", "depth",
-                     "syn_trend", "syn_amplitude", "syn_period", "syn_noise", "syn_train_hours", "syn_test_hours",
-                     "syn_seed"):
-            setattr(cfg.data, name, getattr(current.data, name))
-        cfg.eval = current.eval
-        self.start(EVALUATE, cfg=cfg, model_path=run.model_path)
+        self.pipeline.show_evaluate(run, paper=True)
+        self.pages.setCurrentWidget(self.run_page)
+        self.log("Ready to paper trade the model of %s: choose the market and press Start." % run.name)
 
     # Misc -------------------------------------------------------------------
+
+    def _page_changed(self, index):
+        page = self.pages.widget(index)
+        if page is self.runs:
+            self.runs.refresh()
+        elif page is self.run_page:
+            self.pipeline.refresh_models()
+            self.pipeline.refresh()
 
     def _tab_changed(self, index):
         """Opening the replay without a chosen episode shows a sensible one."""

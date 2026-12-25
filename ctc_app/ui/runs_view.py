@@ -1,4 +1,5 @@
-"""Runs browser: every training/evaluation is saved and can be reopened."""
+"""History page (the saved runs): every training, evaluation and paper trading job is saved and can be reopened, reused
+or continued from here."""
 
 import subprocess
 import sys
@@ -15,6 +16,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from ctc_app.core.compat import model_file_problem
 from ctc_app.core.datasets import display_name
 from ctc_app.core.runs import list_runs
 from ctc_app.ui.common import fmt, note
@@ -26,6 +28,7 @@ class RunsView(QWidget):
     openRun = Signal(object)  # Run
     useSettings = Signal(object)  # Run
     evaluateRun = Signal(object)  # Run
+    paperRun = Signal(object)  # Run
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -39,20 +42,28 @@ class RunsView(QWidget):
         self.table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
         self.table.horizontalHeader().setStretchLastSection(True)
         self.table.cellDoubleClicked.connect(lambda *_: self._emit(self.openRun))
+        self.table.itemSelectionChanged.connect(self._selection_changed)
 
         buttons = QHBoxLayout()
+        self._model_buttons = []
         for text, handler, tip in [
             ("Refresh", self.refresh, "Rescan the runs folder."),
-            ("Open", lambda: self._emit(self.openRun), "Show the run's training curves and evaluation."),
-            ("Use settings", lambda: self._emit(self.useSettings), "Copy the run's settings and file selection into the panels."),
+            ("Open", lambda: self._emit(self.openRun), "Show the run's training curves and evaluation on the Run page."),
+            ("Use settings", lambda: self._emit(self.useSettings),
+             "Copy the run's settings and data selection into the pipeline (as a new model)."),
             ("Evaluate model", lambda: self._emit(self.evaluateRun),
-             "Evaluate the run's model with the current test files and evaluation settings (environment settings of the run)."),
+             "Set up the pipeline to evaluate the run's model on the data selected there (no training)."),
+            ("Paper trade model", lambda: self._emit(self.paperRun),
+             "Set up the pipeline to paper trade the run's model on the live order book."),
             ("Show in Finder", self._reveal, "Open the run folder."),
         ]:
             b = QPushButton(text)
             b.setToolTip(tip)
             b.clicked.connect(handler)
             buttons.addWidget(b)
+            if text in ("Evaluate model", "Paper trade model"):
+                self._model_buttons.append(b)
+                b.setEnabled(False)
         buttons.addStretch(1)
 
         layout = QVBoxLayout(self)
@@ -96,7 +107,7 @@ class RunsView(QWidget):
                 ", ".join(display_name(k) for k in cfg.data.train_keys()) if cfg else "?",
                 ", ".join(display_name(k) for k in cfg.data.test_keys()) if cfg else "?",
                 "{:,}".format(episodes),
-                "yes" if run.has_model() else "–",
+                ("incomplete" if model_file_problem(run.model_path) else "yes") if run.has_model() else "–",
                 vs,
                 cfg.env.fill_model if cfg else "?",
             ]
@@ -105,6 +116,11 @@ class RunsView(QWidget):
                 if col in (4, 6):
                     item.setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
                 self.table.setItem(row, col, item)
+
+    def _selection_changed(self):
+        run = self.selected()
+        for b in self._model_buttons:
+            b.setEnabled(run is not None and run.has_model())
 
     def selected(self):
         rows = self.table.selectionModel().selectedRows()

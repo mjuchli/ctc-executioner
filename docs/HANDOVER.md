@@ -71,8 +71,9 @@ replays in `data/market/<venue>/<PAIR>/cache/`. Runs in `runs/` (git-ignored).
 ```
 ctc_app/
   core/                 headless engine, no Qt imports
-    config.py           RunConfig (data/env/train/eval), help text per field; DataConfig.source files|market,
-                        train_keys()/test_keys(); upgrade_defaults() for restored app settings
+    config.py           RunConfig (strategy/data/env/train/eval/paper), help text per field; DataConfig.source
+                        files|market|synthetic (the UI offers market|synthetic), train_keys()/test_keys();
+                        upgrade_defaults() for restored app settings
     datasets.py         .tsv books and market keys "market:venue|symbol|start|end|ms|depth" → load_book,
                         episode start sampling (valid windows only for market data), display_name
     episodes.py         env factory (make_env), baselines (FixedLevelPolicy, RandomPolicy, market now),
@@ -88,9 +89,13 @@ ctc_app/
     replay.py           streaming replay → memory-mapped resampled top-N arrays + validity mask + trades
     book.py             ArrayOrderbook: env/MatchEngine/feature interface over the replay cache
     secrets.py          API keys from env vars or the macOS Keychain
-  ui/                   main_window, data_panel (+ market_page), settings_panel (model chooser),
-                        training/evaluation/replay/runs views, jobs_panel, common
-  tests/                test_core (simulator, stats, impact, clock, buy/sell), test_jobs, test_market
+  ui/                   main_window (pages Run | Runs | Data, Jobs/Log dock, job events), pipeline (the four
+                        cards, Plan, paper_job_config), cards (Card, CardStack, Disclosure), settings_panel
+                        (Settings: the editors, generated from the config dataclasses), data_source (market /
+                        synthetic selection shared by the cards), data_page (library, live collection),
+                        training/evaluation/replay/paper/runs views, orders_table, jobs_panel, common
+  tests/                test_core (simulator, stats, impact, clock, buy/sell), test_jobs, test_market,
+                        test_paper, test_ui (the pipeline; offscreen, isolated)
 ctc_executioner/        Orderbook (array-free legacy book), MatchEngine (fill models, impact), Action
 gym_ctc_executioner/    ExecutionEnv: priceAnchor, levelUnit, rewardMode, fillModel, marketImpact,
                         episode clock; legacy defaults keep the original behaviour for old scripts
@@ -144,7 +149,11 @@ and creates runs in the project's `runs/`:
 CTC_APP_SETTINGS=/tmp/x/settings.ini CTC_APP_RUNS=/tmp/x/runs QT_QPA_PLATFORM=offscreen python <driver>.py
 ```
 
-(`QSettings.setDefaultFormat` does NOT redirect `QSettings(org, app)`.)
+(`QSettings.setDefaultFormat` does NOT redirect `QSettings(org, app)`.) `CTC_MARKET_DATA` redirects
+`data/market`. Note that `runs.list_runs`, `Run.create` and `JobManager` bind `RUNS_DIR` when
+they are imported, so in a process that already imported them (pytest) the env var is too late:
+`ctc_app/tests/test_ui.py` patches `list_runs.__defaults__` and `storage.ROOT` instead, and replaces
+`jobs.submit`, so no job ever starts.
 Never delete run folders by pattern in the project's `runs/`.
 
 ## Open ideas / known issues
@@ -169,6 +178,69 @@ Never delete run folders by pattern in the project's `runs/`.
   digits).
 
 ## Log
+
+### 2026-12-25 — Incomplete model file crashed paper trading; Runs page renamed History
+
+- **Bug** (user, starting a paper trade): `TypeError: 'NoneType' object is not subscriptable` in
+  `compat.check_model`. Cause: `runs/20261210-154824-run/model.zip` was not a model. A job that was stopped
+  while saving left a truncated archive; Python's zipfile then read the *inner* zip at the end of the
+  file (the optimizer state) and found no `data` entry. That run had one training episode, so nothing is
+  lost. The restored settings had selected it, and the new Model card listed it.
+- **Fix**: `compat.model_file_problem(path)` (cheap, reads only the archive directory: needs `data` and
+  `policy.pth`); `check_model` returns it as an error; the Model card does not offer such models; the
+  History page's Model column says "incomplete"; `MainWindow._model_fits` turns any unexpected failure
+  into a message. Saving is atomic now (`engine.train` writes `model.partial.zip`, then `os.replace`), so a
+  killed job cannot leave a half-written `model.zip` again. 4 tests added (94 pass), one of them trains a
+  tiny real model and checks that it passes the completeness check and leaves no partial file.
+- Renamed the second page **Runs → History** (labels, README, this file). Class/file names
+  (`RunsView`, `runs_view.py`) and the `runs/` folder are unchanged.
+
+### 2026-12-24 — UI restructured as a pipeline (branch `ui-pipeline`)
+
+User: the UI had become convoluted (Data / Settings / Paper setup tabs, six result tabs, four toolbar
+buttons); wanted it to follow the flow strategy → model → training (optional) → evaluation (optional,
+market data or paper). Decisions (user): data management separate from data selection; the trade
+definition is part of the model; strategy only picks execution | market making (future); the model list
+is filtered, not marked; the saved runs get a view of their own (History); keep Jobs/Log as they were; keep live trading in
+mind; the 2018 `.tsv` files need not be selectable.
+
+- **Pages**: Run (pipeline left, results of the shown job right), History (the saved runs), Data. Jobs and Log share the
+  bottom dock. The setup dock and the toolbar are gone; Ctrl+R runs, Ctrl+. stops.
+- **Pipeline** (`ui/pipeline.py`): cards 1 Strategy, 2 Model (select existing | configure new | baselines
+  only; the trade, agent, and collapsed price levels / what the agent sees / simulator assumptions),
+  3 Training and 4 Evaluation (both optional; market data | paper). One Run button; `Plan.label()` says
+  what it does. A new model forces training on, baselines force it off. Paper after training is queued
+  when the training job has finished (`MainWindow._chains`, only if it finished, not when stopped).
+  `Settings` (`settings_panel.py`) is now non-visual: the editors are created once and laid out by
+  `section()`; test_ui checks that every editor is placed exactly once (`PLACED`).
+- **Data**: `DataSource` owns the market / synthetic editors; its box moves to the Evaluation card while
+  training is off. The Data page is the library (venues, pairs, available periods, size on disk,
+  collector status), live collection and the Tardis command (importing is still a CLI).
+- **History** page (`runs_view.py`): *Use settings*, *Evaluate model*, *Paper trade model* now set the pipeline up and
+  switch to the Run page; they no longer queue a job themselves.
+- `RunConfig.strategy` (default "execution") is new; models are listed only if they match it and the
+  current `SIM_VERSION`. Models are matched by absolute path (saved configs hold relative ones).
+- Removed: `data_panel.py`, `market_page.py`, `paper_setup.py` (the paper trade settings are now the
+  Model card's trade plus the Evaluation card's paper page; `PaperConfig.side/…` are only filled in for
+  the record). The `.tsv` source is no longer offered; `DataConfig.source == "files"` shows as market data.
+- **Fixed on the way**: *Suggest split* used wall-clock time, so with a gap in the data (Nov 1–10, then
+  Dec 3) it proposed training on mostly empty time and a test period with an hour of data. It now cuts at
+  70 % of the available hours.
+- Verified: 90 tests pass (21 new in `test_ui.py`); offscreen drives of every card and mode against the
+  real data folder with isolated settings/runs; the real saved config (older format, relative model path)
+  restores to the same model. Real jobs started from the Run button (offscreen, isolated runs): Train +
+  Evaluate (40 episodes, synthetic), Evaluate the model it produced, Evaluate baselines, and Train + Paper
+  trade (the paper job was queued by itself when the training had finished; one execution on the live
+  Bitfinex book, 9 strategies). **Not tried by a person in the window**: clicking through it, Stop on a
+  running job, Repeat mode. The unit tests stub `jobs.submit`.
+- **Pitfall found while verifying** (Python 3.15.2 + PySide6 6.12.0): in any process that has imported
+  PySide6, asyncio's name lookups fail with `'lazy_import' object is not callable`, so the ccxt feed of a
+  paper job logs "book/trade stream error … retrying" forever. The app's job processes are fine because
+  multiprocessing does not re-import a package's `__main__` (`python -m ctc_app`) and `ctc_app/core` imports
+  no Qt. Keep it that way: no PySide6 import in `ctc_app.core`, and a driver script that spawns jobs must
+  import PySide6 inside `main()` (spawned children re-import the script), under `if __name__ == "__main__"`.
+- Open: the right-hand tabs show the shown job only; no pipeline-level "what will this cost" estimate;
+  market making is a disabled choice only; live trading would be a third Evaluation source.
 
 ### 2026-12-09 — Paper trading as a job (setup like training)
 

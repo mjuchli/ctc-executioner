@@ -4,6 +4,20 @@ CTC-Executioner is a tool that provides an on-demand execution/placement strateg
 
 The methods being used are based on a research project (master thesis) currently proceeding at TU Delft.
 
+![Training an execution agent in the desktop app: the pipeline on the left, the agent's learning curves on the right](docs/images/app-training.png)
+
+*The desktop app training an agent on a synthetic oscillating market, where the best action depends on the phase
+of the price cycle and a working agent beats every fixed strategy (verdict below). The app is built to make it
+obvious whether an agent really beats simple strategies, on synthetic and on real order book data alike.*
+
+**Try it in a few minutes** (details under [Installation](#installation) and [Desktop app](#desktop-app)):
+
+1. Set up the environment as described under [Installation](#installation), then start the app: `python -m ctc_app`.
+2. In **Run**, open **3 Training**, set the data to *Synthetic market* with the *Oscillating* preset and the episodes
+   to 10,000. Everything else can stay as it is: a new QR-DQN model, selling 1 BTC within 100 s.
+3. Press **▶ Start Train + Evaluate**. On a recent Apple-silicon Mac this takes a couple of minutes; the charts fill in
+   while it trains, and the **Evaluation** tab then tells you plainly whether the agent beat the best fixed strategy.
+
 ## ⚖️ Academic Citation Notice
 
 If you use this codebase, the `ctc-executioner` simulation environment, or the underlying reinforcement learning abstractions for your research, benchmarks, or publications, **you are requested to cite the original foundational thesis**.
@@ -58,39 +72,60 @@ python -m ctc_app
 
 The app trains an execution agent and shows, as transparently as possible, whether it beats simple strategies.
 
-1. **Data** tab — choose the **data source**:
-   - **Market data** (recommended): venue and pair from `data/market` (see [Market data](#market-data)),
-     the available periods, and the **training and test periods** (UTC). *Suggest split* uses the
-     first 70 % for training and the last 30 % for testing, so the agent is tested on later, unseen data.
-     The book is replayed and sampled (default every 1000 ms, 50 levels); the first use of a period
-     builds a cache (~7 s per day of data), later runs load instantly.
-   - **Order book files** (`.tsv`, the original 2018 data in `data/events`): tick files for training and testing.
-2. **Settings** tab — every setting has a tooltip. The most important ones:
-   - *Environment*: side (buy/sell), inventory, horizon, decision interval, **price levels**
-     (in basis points of the price; **negative = passive** — sell above the ask / buy below the bid,
-     **positive = aggressive** — towards the other side of the book), fill model, **market impact**, reward,
-     and what the agent sees: **price features** (*window*: the lookback relative to the current best ask, so
-     price movement is visible; *state*: each snapshot relative to its own best ask) and an optional causal
-     **smoothing** filter (moving average or exponential over N states).
-   - *Training*: **Model** — *New model* or continue a saved one. Saved models are marked
-     ✔ fits the settings / ⚠ trained with different settings / ✖ does not fit; the toolbar always shows
-     what the next training does. Then episodes and the DQN hyperparameters.
-   - *Evaluation*: number of episodes and the fixed-level baselines
-     (default −10, −5, −2, 0, +2, +5 levels: passive and aggressive variants).
-3. **▶ Train + Evaluate** (or *Train only* / *Evaluate baselines*). Jobs run in background processes and
-   are queued when one is already running.
-4. **Jobs** panel (bottom; *View → Jobs panel*, ⌘J): queued, running and finished jobs with progress,
-   CPU and memory; *Stop* (after the current episode, saves the model), *Force stop*, reorder the queue,
-   "run at most N at once". Jobs left running by a crashed session are detected on start.
-5. **Training** tab: execution quality per episode (click a dot to replay it), the reward the agent
-   optimizes, exploration ε and loss, and the price levels it chooses.
-6. **Evaluation** tab: a plain-language **verdict** — does the agent beat the *best* baseline? — with
-   95 % confidence intervals, a table per strategy (quality in $/BTC and bps, share left to the final
-   market order, …), the distribution of per-episode differences, and every episode (double-click to replay).
-7. **Episode replay**: the recorded book (bid/ask band), every limit order, every fill, the final market
-   order, remaining inventory and a step table — optionally all strategies on the same episode.
-8. **Runs** tab: every run is saved under `runs/` (settings, every training episode, evaluation, model)
-   and can be reopened, its settings reused, or its model evaluated on other data.
+The window has three pages: **Run**, **History** and **Data**, and a **Jobs and log** panel at the bottom
+(*View → Jobs and log panel*, ⌘J).
+
+**Run** — the pipeline on the left, the results of the job you are looking at on the right. The pipeline has
+four cards; click one to open it (one is open at a time, the others show a one-line summary):
+
+1. **Strategy**: *Execution* (placing a quantity as well as possible within a time limit). Market making is
+   planned.
+2. **Model**: *Select existing* (a saved model of the current simulator; its settings are loaded, and those that
+   define it are locked), *Configure new*, or *Baselines only* (no model; the fixed-level baselines trade).
+   The model holds the **trade** (side, inventory, horizon, decision interval), the agent (algorithm, LSTM,
+   quantiles) and, under collapsed headings, the price levels (in basis points of the price; **negative =
+   passive** — sell above the ask / buy below the bid, **positive = aggressive**), what the agent sees (*window*:
+   the lookback relative to the current best ask, so price movement is visible; *state*: each snapshot relative
+   to its own best ask; optional causal smoothing) and the simulator assumptions (fill model, **market impact**,
+   reward).
+3. **Training** (optional): the data to train on — *Market data* (venue, pair, training period; *Suggest split*
+   uses the first 70 % of the available hours for training and the last 30 % for testing) or a *Synthetic market*
+   with a known answer — and the episodes and hyperparameters. The book is replayed and sampled (default every
+   1000 ms, 50 levels); the first use of a period builds a cache (~7 s per day of data), later runs load
+   instantly. With an existing model, training continues it.
+4. **Evaluation** (optional): *Market data* (a test period, number of episodes) or **Paper trading** (the live
+   book of an exchange, once or repeatedly, see [Paper trading](#paper-trading)), and the fixed-level baselines
+   (default −10, −5, −2, 0, +2, +5 levels: passive and aggressive variants). While training is off, the data
+   picker moves into this card.
+
+The button below the cards says what will happen, following what is switched on: *Train + Evaluate*,
+*Train*, *Evaluate*, *Evaluate baselines*, *Paper trade* or *Train + Paper trade* (the paper trading is queued
+when the training has finished). A new model is always trained, baselines never are. Jobs run in background
+processes and are queued when one is already running; *Stop* ends the job shown after its current episode and
+saves the model. The right side shows the job selected in the Jobs panel:
+
+- **Training**: execution quality per episode (click a dot to replay it), the reward the agent optimizes,
+  exploration ε and loss, and the price levels it chooses.
+- **Evaluation**: a plain-language **verdict** — does the agent beat the *best* baseline? — with 95 % confidence
+  intervals, a table per strategy (quality in $/BTC and bps, share left to the final market order, …), the
+  distribution of per-episode differences, and every episode (select one to see its orders, double-click to
+  replay).
+- **Episode replay**: the recorded book (bid/ask band), every limit order, every fill, the final market order,
+  remaining inventory and a step table — optionally all strategies on the same episode.
+- **Paper trading** (paper jobs): the live book and the strategies' orders, see below.
+
+![The Evaluation verdict: the agent beat the best baseline by +3.69 ± 1.57 $/BTC, with a table of every strategy](docs/images/app-verdict.png)
+
+*The verdict for the run above. On real market data the same view tells you just as plainly when the agent does
+not beat the baselines.*
+
+**History** — every run is saved under `runs/` (settings, every training episode, evaluation, model). Open it on
+the Run page, copy its settings into the pipeline, or set the pipeline up to evaluate or paper trade its model
+(you then press Start).
+
+**Data** — the library of stored market data (venues, pairs, available periods, size), live collection and how
+to import history (see [Market data](#market-data)). Which data a run uses is chosen in the Training and
+Evaluation cards.
 
 ### How results are measured
 
@@ -145,7 +180,7 @@ The import streams and is resumable (finished days are skipped). One Bitfinex BT
 
 ### Collect live data
 
-Start it in the app (**Data → Market data → Live collection → Start collecting**) or from a terminal:
+Start it in the app (**Data** page → *Live collection* → *Start collecting*) or from a terminal:
 
 ```bash
 python -m ctc_app.market.collector --venue bitfinex --symbol BTC/USD --depth 100
@@ -163,14 +198,16 @@ exchanges can be added without touching the rest of the app.
 Paper trading lets a trained agent (and the baselines) trade the live order book of an exchange with simulated
 fills; nothing is sent to the exchange.
 
-1. **Setup → Paper**: pick the market and pair (e.g. bitfinex BTC/USD; any venue ccxt supports, starts as
-   the pair selected in Data → Market data), the model (or "None" for the baselines only), and **Once, right
-   away** or **Repeat every N min**. With a model, side, quantity and timing are the ones it was trained with; without one you
-   set them.
-2. **▶ Paper trade** in the toolbar. The job appears in the Jobs panel; the **Paper trading** tab shows the
-   live book with every strategy's order, the mid price with the agent's order and fills, and the results so
-   far, and every order placed (one row per decision: limit price, quantity left, filled, status). **Open
-   results** shows them in the Evaluation tab, like a backtest; selecting an episode there lists its orders.
+1. In the pipeline, choose the model (an existing one, or *Baselines only*) and set **Evaluation → Paper trading**:
+   the market and pair (any venue ccxt supports; they start as the pair selected for the data), and **Once, right
+   away** or **Repeat every N min**. With a model, side, quantity and timing are the ones it was trained with;
+   with *Baselines only* they are the trade set in the Model card. With *Training* on too, the new model is
+   trained first and then paper trades.
+2. **▶ Paper trade** (the button below the cards). The job appears in the Jobs panel; the **Paper trading** tab
+   shows the live book with every strategy's order, the mid price with the agent's order and fills, and the
+   results so far, and every order placed (one row per decision: limit price, quantity left, filled, status).
+   **Open results** shows them in the Evaluation tab, like a backtest; selecting an episode there lists its
+   orders. On the **History** page, *Paper trade model* sets this up for a saved model.
 
 Without the app:
 
@@ -246,8 +283,8 @@ obs, info = env.reset()
 - **The app crashes on start with a Qt error**: make sure the venv is active and `pip install -r
   requirements.txt` ran (PySide6, pyqtgraph).
 - **"Model does not fit the settings"**: the chosen model was trained with a different number of price
-  levels, lookback, book levels or LSTM size. Choose *New model* in Settings → Training → Model, or load
-  the model's run settings (Runs → Use settings).
+  levels, lookback, book levels or LSTM size. Choose *Configure new* in the Model card, or select the model again to
+  load its run's settings.
 - **A job seems stuck**: *Stop* waits for the current episode; *Force stop* in the Jobs panel ends it
   immediately.
 - **Training is slow**: a smaller LSTM (e.g. 128 units), a longer decision interval and fewer price levels
